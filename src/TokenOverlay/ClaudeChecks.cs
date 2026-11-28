@@ -712,6 +712,19 @@ internal static class ClaudeChecks
                 && lapseNotice.Text == "토큰 오버레이 캐시 알림 만들기 아주 긴 … · 8분 뒤 301.0k 다시 저장\n자리를 비울 거면 그 세션에서 /compact",
                 "cache watch: across all session logs, only the large uncompacted one near its lapse, told once until its next request; app title or folder name");
 
+            // A project folder that is a junction to another lists the same session once (seen 2026-11-28: two rows each).
+            var linkRoot = Directory.CreateDirectory(Path.Combine(watchRoot.FullName, "linked")).FullName;
+            var realFolder = Directory.CreateDirectory(Path.Combine(linkRoot, "Z-real")).FullName;
+            File.WriteAllLines(Path.Combine(realFolder, Guid.NewGuid() + ".jsonl"), [Prompt("j1", 23), Line("k1", 22, 300_000)]);
+            using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
+                ["/c", "mklink", "/J", Path.Combine(linkRoot, "A-link"), realFolder]) { CreateNoWindow = true, UseShellExecute = false,
+                    RedirectStandardOutput = true, RedirectStandardError = true })!) { mklink.WaitForExit(); }
+            var linkedWatch = new CacheWatch(start: false);
+            linkedWatch.Check(wallNow, linkRoot, _ => null, Path.Combine(linkRoot, "no-bridge"));
+            Check(new DirectoryInfo(Path.Combine(linkRoot, "A-link")).LinkTarget is not null && linkedWatch.Sessions.Count == 1,
+                "cache watch: a session seen through a junctioned project folder is listed once");
+            Directory.Delete(Path.Combine(linkRoot, "A-link"));
+
             // With the partner mod: its ping keeps an old log's cache alive, its compaction ends the count, its ping requests.
             var bridge = Directory.CreateDirectory(Path.Combine(watchRoot.FullName, "bridge")).FullName;
             var other = Directory.CreateDirectory(Path.Combine(watchRoot.FullName, "C--work-mod"));

@@ -18,7 +18,9 @@ namespace TokenOverlay;
 // (the summary's status). The steps are handed to OpenCodeTurns as OpenCode rows, so all three capsules count a turn alike.
 // The ring: gen_metadata rows carry the request's model id (field 1.19) and Antigravity's context budget for it
 // (1.9.10.4, 512,000 for its Gemini agents); the newest gen row also carries the whole prompt, so only rows under
-// 256 KB are read.
+// 256 KB are read for those. The ring's count is 1.9.10.1 of the newest gen row: the context Antigravity 2.36's own
+// "할당량 및 사용량" popup shows (user, 2026-11-28 "맞추게 조사": 43,743 there against 35,158 from the request's input and
+// cache). That row is read once each time it changes (the count sits near its end); without it, input and cache.
 internal static class AntigravityProto
 {
     // The next field of a message: its number, wire type, a varint's value or a length-delimited value's span.
@@ -223,6 +225,8 @@ internal sealed class AntigravitySource
     private readonly Dictionary<long, (string? Name, long Budget)> _models = new();
     private string? _genConversation;
     private long _genRead = -1;
+    // The newest gen row's index and length when its context count was read, and that count (0 when it had none).
+    private (string? Conversation, long Idx, long Length, long Context) _genContext;
     public string? VisibleTitle { get; private set; }
 
     public AntigravitySource(string? home = null)
@@ -237,11 +241,23 @@ internal sealed class AntigravitySource
     internal static string? ConversationTitle(string? windowTitle) =>
         string.IsNullOrWhiteSpace(windowTitle) || windowTitle.Trim() == "Antigravity" ? null : windowTitle;
 
-    // A title as the window shows it: whole, or its start with "..." when cut.
-    internal static bool TitleMatches(string window, string title) =>
-        title.Length > 0 && (title == window
-            || window.Length > 3 && window.EndsWith("...", StringComparison.Ordinal) && title.Length > window.Length - 3
-               && title.StartsWith(window[..^3], StringComparison.Ordinal));
+    // A title as the window shows it. Before the update seen 2026-11-28 the window read the title alone; from that one (2.36)
+    // it reads "<title> - <more>", and either way the whole is cut to 25 characters and "..." when longer. So the window
+    // less a final "..." is the title's start (a long title cut), or the title then " - …" or the start of " - " where
+    // the cut fell; a title of 24 or more may end right at the cut (24 when a space before "..." was dropped).
+    internal static bool TitleMatches(string window, string title)
+    {
+        if (title.Length == 0) return false;
+        if (title == window) return true;
+        var cut = window.Length > 3 && window.EndsWith("...", StringComparison.Ordinal);
+        var shown = cut ? window[..^3] : window;
+        if (shown.Length == 0) return false;
+        if (cut && title.Length > shown.Length) return title.StartsWith(shown, StringComparison.Ordinal);
+        if (!shown.StartsWith(title, StringComparison.Ordinal)) return false;
+        var rest = shown[title.Length..];
+        return rest.StartsWith(" - ", StringComparison.Ordinal)
+            || cut && (rest.Length > 0 ? " - ".StartsWith(rest, StringComparison.Ordinal) : shown.Length >= 24);
+    }
 
     public ClaudePollResult Poll(CodexWindowTarget target)
     {
@@ -277,6 +293,7 @@ internal sealed class AntigravitySource
             if (probe == _probe && _snapshot is not null) return (id, _snapshot, null);
 
             var steps = new List<AntigravityStep>();
+            long? appContext = null;
             var handle = OpenCodeSource.Sqlite.Open(database);
             if (handle == IntPtr.Zero) return (null, null, "Antigravity 기록 읽기 대기");
             try
@@ -286,6 +303,7 @@ internal sealed class AntigravitySource
                             OpenCodeSource.Sqlite.Blob(s, 2)))))
                     return (null, null, "Antigravity 기록 읽기 대기");
                 ReadModels(handle, id);
+                appContext = ReadContext(handle, id);
             }
             finally { OpenCodeSource.Sqlite.Close(handle); }
 
@@ -295,12 +313,13 @@ internal sealed class AntigravitySource
             var read = OpenCodeTurns.Read(rows);
             var budget = AntigravitySteps.LastModel(steps) is long last && _models.TryGetValue(last, out var known) ? known.Budget : 0;
             var t = read.Turn;
+            var context = appContext ?? read.Context;
             _snapshot = new TokenSnapshot(id, database, t?.Total ?? 0, t?.Input ?? 0, t?.Cached ?? 0, t?.Output ?? 0, 0,
-                read.Context, budget, DateTime.UtcNow)
+                context, budget, DateTime.UtcNow)
             {
                 Turn = t, ThreadTitle = title, App = HostApp.Antigravity, History = new TurnHistory(read.Recent),
                 // The ring counts against the budget Antigravity itself keeps for the model's context.
-                ContextFill = budget > 0 && read.Context > 0 ? (double)read.Context / budget : null,
+                ContextFill = budget > 0 && context > 0 ? (double)context / budget : null,
                 RingNote = budget > 0 ? ContextUsage.Note(read.Model, budget) : null
             };
             _probe = probe;
@@ -375,6 +394,28 @@ internal sealed class AntigravitySource
             });
         _genRead = newest;
     }
+
+    // The newest gen row's context count; its index and length come without reading the row, so the row itself
+    // (0.2–2.6 MB, the count near its end) is read only when either changed.
+    private long? ReadContext(IntPtr handle, string id)
+    {
+        long idx = -1, length = 0;
+        OpenCodeSource.Sqlite.Query(handle, "select idx, length(data) from gen_metadata order by idx desc limit 1", null,
+            s => { idx = OpenCodeSource.Sqlite.Long(s, 0) ?? -1; length = OpenCodeSource.Sqlite.Long(s, 1) ?? 0; });
+        if (idx < 0) return null;
+        if (_genContext.Conversation != id || _genContext.Idx != idx || _genContext.Length != length)
+        {
+            long context = 0;
+            OpenCodeSource.Sqlite.Query(handle, "select data from gen_metadata where idx = ?1", s => OpenCodeSource.Sqlite.Bind(s, 1, idx),
+                s => context = ContextIn(OpenCodeSource.Sqlite.Blob(s, 0)) ?? 0);
+            _genContext = (id, idx, length, context);
+        }
+        return _genContext.Context > 0 ? _genContext.Context : null;
+    }
+
+    // A gen row's context count (1.9.10.1).
+    internal static long? ContextIn(byte[] data) =>
+        AntigravityProto.Number(AntigravityProto.Nested(AntigravityProto.Field(data, 1), 9, 10), 1) is long n && n > 0 ? n : null;
 
     internal void Remember((long Enum, string? Name, long Budget) model)
     {

@@ -73,6 +73,17 @@ internal static class AntigravityChecks
             && AntigravitySource.ConversationTitle("Antigravity") is null && AntigravitySource.ConversationTitle(" ") is null
             && AntigravitySource.ConversationTitle("짧은 제목") == "짧은 제목",
             "window title: the whole title, or its start with \"...\" when cut; the app's name alone is no conversation");
+        // From Antigravity 2.36 the window reads "<title> - <more>" cut as a whole to 25 characters and "..." (seen 2026-11-28:
+        // a 23-character title showed as "<title> -...", a 16-character one as 28 characters with the tail cut).
+        static string Win(string full) => full.Length > 25 ? full[..25] + "..." : full;
+        static bool Shows(string title) => AntigravitySource.TitleMatches(Win(title + " - Antigravity"), title);
+        Check(Shows("그림 정리 작업 마무리") && Shows("가나다라마바사아자차카타파하 일이삼사오육칠") && Shows("가나다라마바사아자차카타파하 일이삼사오육칠팔")
+            && Shows("가나다라마바사아자차카타파하 일이삼사오육칠팔구") && Shows("가나다라마바사아자차카타파하 일이삼사오육칠팔구십") && Shows("가나다라마바사아자차카타파하 일이삼사오육칠팔구십 더 긴 제목")
+            && AntigravitySource.TitleMatches("짧은 제목 - Antigravity", "짧은 제목")
+            && !AntigravitySource.TitleMatches(Win("그림 정리 작업 마무리 - Antigravity"), "그림 정리 작업")
+            && !AntigravitySource.TitleMatches(Win("그림 정리 작업 마무리 - Antigravity"), "그림 정리 작업 마무리하기")
+            && !AntigravitySource.TitleMatches(Win("그림 정리 작업 마무리 - Antigravity"), "그림 정리 작업 마무리 -"),
+            "window title from 2.36: \"<title> - …\" cut at 25; a shorter or longer title with the same start is another conversation");
         Check(AntigravitySource.ViewedAtIn("title:\"x\" last_user_view_time:{seconds:1795093541 nanos:440000000}") == 1_795_093_541_440
             && AntigravitySource.ViewedAtIn("last_user_view_time: { seconds: 12 }") == 12_000 && AntigravitySource.ViewedAtIn("title:\"x\"") is null,
             "annotations: the time the user last viewed a conversation");
@@ -80,6 +91,8 @@ internal static class AntigravityChecks
         Check(AntigravitySource.ModelIn(gen) == (1669, "gemini-flash-worker-agy", 512_000)
             && AntigravitySource.ModelIn(L(1, V(3, 1417))) == (1417, null, 0) && AntigravitySource.ModelIn([]) is null,
             "a gen row's model enum, id and context budget");
+        Check(AntigravitySource.ContextIn(gen) == 3000 && AntigravitySource.ContextIn(L(1, V(3, 1417))) is null && AntigravitySource.ContextIn([]) is null,
+            "a gen row's context count (1.9.10.1), the number Antigravity's own popup shows");
 
         // The same conversations in made-up files, read through Windows' SQLite.
         var home = Path.Combine(Path.GetTempPath(), "TokenOverlay-antigravity-check");
@@ -134,6 +147,12 @@ internal static class AntigravityChecks
             "a title two conversations share, never viewed, and a missing one are not guessed");
         Database(Path.Combine(home, "conversation_summaries.db"), "update conversation_summaries set status = 'CASCADE_RUN_STATUS_RUNNING' where conversation_id = 'conv-a'");
         Check(source.Read(window).Snapshot?.Turn is { Output: 1000, Running: true }, "the summary's status turns the conversation running");
+        // A newer big gen row with its own count after the prompt (as Antigravity 2.36 writes it): the ring follows it.
+        Database(Path.Combine(home, "conversations", "conv-a.db"),
+            $"insert into gen_metadata (idx, data) values (3, {Hex(L(1, V(3, 1669), L(2, new byte[300_000]), L(9, L(10, V(1, 45_000), V(4, 512_000)))))})");
+        Check(source.Read(window).Snapshot is { ContextUsedTokens: 45_000, ContextWindowTokens: 512_000 } s45
+            && Math.Abs(s45.ContextFill!.Value - 45_000 / 512_000.0) < 1e-12 && s45.RingNote == "Flash Worker\n512K",
+            "the ring follows the newest gen row's own context count when it has one, even in a big row");
         Directory.Delete(home, true);
 
         Check(CodexWindowLocator.ClassifyExecutablePath(@"C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe") == HostApp.Antigravity
@@ -161,8 +180,9 @@ internal static class AntigravityChecks
             var reader = new AntigravitySource();
             foreach (var (id, title) in titles)
             {
-                // As the window shows it.
-                var r = reader.Read(title.Length > 28 ? title[..25] + "..." : title);
+                // As the window shows it from Antigravity 2.36: "<title> - …" cut at 25 characters and "...".
+                var windowText = title + " - Antigravity";
+                var r = reader.Read(windowText.Length > 25 ? windowText[..25] + "..." : windowText);
                 var t = r.Snapshot?.Turn;
                 real.Add(new { Conversation = id, Found = r.Id, r.Error, t?.Total, t?.Cached, t?.Output, t?.Seconds, t?.ModelSeconds, t?.PureSeconds,
                     t?.ModelRequests, t?.TokensPerSecond, t?.ModelTokensPerSecond, t?.PureTokensPerSecond, t?.State, t?.Running, t?.Model,

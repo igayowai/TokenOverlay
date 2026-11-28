@@ -351,11 +351,15 @@ internal sealed partial class CacheWatch : IDisposable
     {
         bridgeFolder ??= BridgeFolder;
         var live = new List<string>();
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // A project folder linked to another (a junction left when a workspace moved drive, seen 2026-11-28) shows the
+        // same logs again: each session is read once, from a real folder before a linked one.
         if (Directory.Exists(root))
-            foreach (var directory in Directory.EnumerateDirectories(root))
+            foreach (var directory in Directory.EnumerateDirectories(root).OrderBy(d => new DirectoryInfo(d).LinkTarget is not null))
                 foreach (var file in Directory.EnumerateFiles(directory, "*.jsonl"))
-                    if (now.UtcDateTime - File.GetLastWriteTimeUtc(file) < TimeSpan.FromMinutes(65)
-                        || File.Exists(Path.Combine(bridgeFolder, Path.GetFileNameWithoutExtension(file) + ".json"))) live.Add(file);
+                    if ((now.UtcDateTime - File.GetLastWriteTimeUtc(file) < TimeSpan.FromMinutes(65)
+                        || File.Exists(Path.Combine(bridgeFolder, Path.GetFileNameWithoutExtension(file) + ".json")))
+                        && ids.Add(Path.GetFileNameWithoutExtension(file))) live.Add(file);
         foreach (var gone in _readers.Keys.Except(live, StringComparer.OrdinalIgnoreCase).ToArray()) { _readers.Remove(gone); _told.Remove(gone); }
 
         var due = new List<Warning>();
