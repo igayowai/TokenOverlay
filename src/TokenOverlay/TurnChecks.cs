@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 
 namespace TokenOverlay;
@@ -609,6 +609,54 @@ internal static class TurnChecks
             new(702 * M, 4, resetB, Local: false)], weekNow);
         Check(dropped is { Account: 4, ThisPc: 2 } && dropped.StartMs == 700 * M,
             "Codex weekly: a clear drop without a new week end still starts a new week at that reading");
+        // 2026-12-02: the laptop's first request after two quiet hours logged the 50% it last knew; this PC had read 56%.
+        var staleDip = CodexWeeklyMath.Week([
+            new(600 * M, 50, resetB),
+            new(717 * M, 56, resetB, Local: false),   // asked: elsewhere +6
+            new(720 * M, 50, resetB, Person: 0),      // the laptop's stale value with its request
+            new(721 * M, 56, resetB),                 // its next request: the real percent again
+            new(724 * M, 57, resetB)], weekNow);      // +1 right after a request
+        var lastLow = CodexWeeklyMath.Week([new(600 * M, 40, resetB), new(700 * M, 2, resetB, Local: false)], weekNow);
+        Check(staleDip is { Account: 57, ThisPc: 1 } && staleDip.StartMs == resetB - 7L * 24 * 60 * M
+            && lastLow is { Account: 40 } && lastLow.StartMs == resetB - 7L * 24 * 60 * M,
+            "Codex weekly: a low reading the next one takes back is a stale value, not a new week; a low last reading waits for the next");
+        // Both of my devices busy in one stretch (user, 2026-12-02: "토큰 비율로"): this PC spent 100, the laptop
+        // (device person 1) 300, so the 4-point rise goes 1 : 3; a laptop whose spend is not known gets half.
+        CodexWeeklySample[] Overlap(double laptop) => [
+            new(600 * M, 10, resetB, Weight: 0),
+            new(601 * M, 10, resetB, Weight: 100),
+            new(602 * M, 10, resetB, Person: 1, Weight: laptop),
+            new(603 * M, 14, resetB, Local: false)];
+        Check(CodexWeeklyMath.Week(Overlap(300), weekNow, people: 1, devices: 1) is { ThisPc: 1, People: [3] }
+            && CodexWeeklyMath.Week(Overlap(double.NaN), weekNow, people: 1, devices: 1) is { ThisPc: 2, People: [2] }
+            && CodexWeeklyMath.Week(Overlap(300), weekNow, people: 1) is { ThisPc: 4, People: [0] },
+            "Codex weekly: a rise while two of my devices were busy is split by what each spent, evenly when one's spend is unknown; other people still yield to me");
+        Check(CodexWeeklyMath.ParseLine("""{"timestamp":"2026-12-02T13:00:00.000Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":900,"output_tokens":10,"total_tokens":1010}},"rate_limits":{"limit_id":"codex","primary":{"used_percent":5.0,"window_minutes":10080,"resets_at":1792649651}}}}""")
+                is { Weight: 270 }
+            && CodexWeeklyMath.ParseLine("""{"timestamp":"2026-12-02T13:00:00.000Z","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":5.0,"window_minutes":10080,"resets_at":1792649651}}}}""")
+                is { Weight: 0 },
+            "Codex weekly: a request's spend read from token_count (uncached 100 + cached 900/10 + output 10x8 = 270); none at a turn's start");
+        // Through the share: the laptop's file carries "tokens" next to the three-number samples.
+        var spendShare = Path.Combine(scratch, "codex-weekly-spend", "devices");
+        if (Directory.Exists(spendShare)) Directory.Delete(spendShare, true);
+        Directory.CreateDirectory(spendShare);
+        var spendLogs = Path.Combine(scratch, "codex-weekly-spend", "sessions");
+        Directory.CreateDirectory(spendLogs);
+        string Spent(DateTimeOffset at, int percent, int input) => JsonSerializer.Serialize(new { timestamp = at.ToString("O"), type = "event_msg",
+            payload = new { type = "token_count", info = new { last_token_usage = new { input_tokens = input, cached_input_tokens = 0, output_tokens = 0 } },
+                rate_limits = new { limit_id = "codex", primary = new { used_percent = (double)percent, window_minutes = 10080, resets_at = resetSeconds } } } });
+        var spendAt = realNow.AddMinutes(-30);
+        File.WriteAllText(Path.Combine(spendLogs, "rollout-spend.jsonl"), Spent(spendAt, 20, 0) + "\n" + Spent(spendAt.AddMinutes(1), 20, 100) + "\n");
+        var laptopSpend = spendAt.AddMinutes(1).AddSeconds(20).ToUnixTimeMilliseconds();
+        File.WriteAllText(Path.Combine(spendShare, "LAPTOP.codex.json"), JsonSerializer.Serialize(new { device = "LAPTOP",
+            samples = new[] { new[] { laptopSpend, 20, resetSeconds * 1000 }, new[] { laptopSpend + M, 24, resetSeconds * 1000 } },
+            tokens = new[] { new[] { laptopSpend, 300L } } }));
+        var spendDrive = new DriveShare(spendShare, "PC1");
+        var spendMonitor = new CodexWeeklyMonitor([spendLogs], () => spendDrive);
+        spendMonitor.Update(realNow);
+        Check(spendMonitor.Footer?.Contains("· PC1 1% · LAPTOP 3% · 다른 곳 20% · 계정 24%") == true
+            && File.ReadAllText(Path.Combine(spendShare, "PC1.codex.json")) is var written && written.Contains("\"tokens\":[[") && written.Contains(",100]]"),
+            "Codex weekly share: the laptop's shared spend splits a rise both were busy for, and this PC writes its own");
         Check(CodexUsageApi.ParseCredits("""{"id":1,"result":{"rateLimits":{},"rateLimitResetCredits":{"availableCount":2,"credits":null}}}""") == 2
             && CodexUsageApi.ParseCredits("""{"id":1,"result":{"rateLimits":{}}}""") is null,
             "Codex usage answer: banked reset credits read when Codex reports them");

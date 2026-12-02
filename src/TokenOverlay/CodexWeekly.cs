@@ -8,7 +8,9 @@ namespace TokenOverlay;
 // Local: logged with a request from one of the user's devices (so that device was busy right then);
 // false for a reading asked from Codex in between, which says nothing about who was busy.
 // Person: 0 for the user's own devices; 1, 2, … for a reading logged with another person's request (through the share).
-internal readonly record struct CodexWeeklySample(long AtMs, int Percent, long ResetMs, bool Local = true, int Person = 0);
+// Weight: what the request logged with the reading spent, priced like the API (cached input a tenth, output eight
+// times; CodexWeeklyMath.Weight); NaN when not known (a device on a version that does not share it).
+internal readonly record struct CodexWeeklySample(long AtMs, int Percent, long ResetMs, bool Local = true, int Person = 0, double Weight = 0);
 // The running week: when it started, the account's percent, and the part credited to this PC (together with the
 // user's other devices sharing through Google Drive). ThisPcOnly: set when other devices share, this PC's part alone.
 // People: other people's parts, person 1 first. Devices: the user's other devices by name with their parts of the rest
@@ -35,32 +37,46 @@ internal static class CodexWeeklyMath
 
     // samples oldest first. Null when there is no reading for a week that is still running.
     // people: how many other people the samples name (Person 1 … people).
-    public static CodexWeek? Week(IReadOnlyList<CodexWeeklySample> samples, DateTimeOffset now, int people = 0)
+    // devices: how many of those, the last ones, are the user's own other devices. A rise while several of the user's
+    // sides were busy is split by what each spent in that stretch (user, 2026-12-02: "토큰 비율로"), not all to this PC,
+    // so every device shows the same split; evenly when one side's spend is not known.
+    public static CodexWeek? Week(IReadOnlyList<CodexWeeklySample> samples, DateTimeOffset now, int people = 0, int devices = 0)
     {
         if (samples.Count == 0) return null;
         var reset = samples[^1].ResetMs;
         if (reset <= now.ToUnixTimeMilliseconds()) return null;
         var first = samples.Count - 1;
         while (first > 0 && Math.Abs(samples[first - 1].ResetMs - reset) < SameResetMs) first--;
-        var requests = Enumerable.Range(0, people + 1)
-            .Select(person => samples.Where(s => s.Local && s.Person == person).Select(s => s.AtMs).ToArray()).ToArray();
-        bool Busy(int person, long from, long to)
+        var logged = Enumerable.Range(0, people + 1)
+            .Select(person => samples.Where(s => s.Local && s.Person == person).ToArray()).ToArray();
+        var requests = logged.Select(list => list.Select(s => s.AtMs).ToArray()).ToArray();
+        // The requests of a person logged in the stretch before a reading (a rise may show up a little after).
+        (int From, int To) Within(int person, long from, long to)
         {
             var list = requests[person];
             var index = Array.BinarySearch(list, from - LagMs + 1);
             if (index < 0) index = ~index;
-            return index < list.Length && list[index] <= to;
+            var end = index;
+            while (end < list.Length && list[end] <= to) end++;
+            return (index, end);
         }
-        // Who spent the rise up to reading i: the user's side whole when it was busy (as before there were people),
-        // else the people who were, evenly. Codex logs no weights to share it by. Null when nobody was busy.
+        bool Busy(int person, long from, long to) => Within(person, from, to) is var (a, b) && b > a;
+        bool Own(int person) => person == 0 || person > people - devices;
+        // Who spent the rise up to reading i: the user's sides when any was busy (as before there were people), split
+        // by their spend when several were; else the people who were, evenly. Null when nobody was busy.
         double[]? Shares(int i)
         {
             if (samples[i].AtMs - samples[i - 1].AtMs > QuietMs) return null;
             var busy = Enumerable.Range(0, people + 1).Where(person => Busy(person, samples[i - 1].AtMs, samples[i].AtMs)).ToArray();
             if (busy.Length == 0) return null;
             var shares = new double[people + 1];
-            if (busy[0] == 0) shares[0] = 1;
-            else foreach (var person in busy) shares[person] = 1.0 / busy.Length;
+            var own = busy.Where(Own).ToArray();
+            if (own.Length == 0) { foreach (var person in busy) shares[person] = 1.0 / busy.Length; return shares; }
+            var spent = own.Select(person => Within(person, samples[i - 1].AtMs, samples[i].AtMs) is var (a, b)
+                ? logged[person][a..b].Sum(s => s.Weight) : 0).ToArray();
+            var total = spent.Sum();
+            for (var k = 0; k < own.Length; k++)
+                shares[own[k]] = double.IsNaN(total) || total <= 0 ? 1.0 / own.Length : spent[k] / total;
             return shares;
         }
         var credit = new double[people + 1];
@@ -79,6 +95,10 @@ internal static class CodexWeeklyMath
         {
             if (samples[i].Percent <= highest - DropReset)
             {
+                // A low reading the next one takes back is a stale value, not a reset: a device logs the percent it
+                // last knew with its first request after a pause (2026-12-02: the laptop's 50% at 22:00 after 56% at
+                // 21:57 started a "new week" and handed it all 50%). Skipped; a drop on the last reading waits for the next.
+                if (i + 1 >= samples.Count || samples[i + 1].Percent > highest - DropReset) continue;
                 start = samples[i].AtMs;
                 highest = samples[i].Percent;
                 Array.Clear(credit);
@@ -122,11 +142,24 @@ internal static class CodexWeeklyMath
                     && minutes.GetInt64() == 7 * 24 * 60
                     && window.TryGetProperty("used_percent", out var used) && used.ValueKind == JsonValueKind.Number
                     && window.TryGetProperty("resets_at", out var resets) && resets.ValueKind == JsonValueKind.Number)
-                    return new CodexWeeklySample(at.ToUnixTimeMilliseconds(), (int)Math.Round(used.GetDouble()), resets.GetInt64() * 1000);
+                    return new CodexWeeklySample(at.ToUnixTimeMilliseconds(), (int)Math.Round(used.GetDouble()), resets.GetInt64() * 1000,
+                        Weight: payload.TryGetProperty("info", out var info) ? Weight(info) : 0);
             }
             return null;
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { return null; }
+    }
+
+    // A request's spend from token_count's "info":{"last_token_usage":{"input_tokens","cached_input_tokens",
+    // "output_tokens",…}}, priced like the API: cached input a tenth of the rest, output eight times (reasoning is in
+    // output_tokens). Only a ratio between the user's devices, not a percent. 0 without usage (a line at a turn's start).
+    internal static double Weight(JsonElement info)
+    {
+        if (info.ValueKind != JsonValueKind.Object || !info.TryGetProperty("last_token_usage", out var last) || last.ValueKind != JsonValueKind.Object)
+            return 0;
+        long N(string name) => last.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? Math.Max(0, n) : 0;
+        var cached = Math.Min(N("cached_input_tokens"), N("input_tokens"));
+        return N("input_tokens") - cached + cached / 10.0 + 8.0 * N("output_tokens");
     }
 }
 
@@ -253,7 +286,9 @@ internal sealed class CodexWeeklyMonitor(IReadOnlyList<string> roots, Func<Drive
         {
             if (own.Length > 0 && (own.Length != _sharedCount || own[^1].AtMs != _sharedLast))
             {
-                share.Write("codex", new { device = share.Device, name = share.Name, samples = own.Select(s => new[] { s.AtMs, s.Percent, s.ResetMs }) });
+                // The spend goes in a list of its own: a version that reads only three numbers a sample keeps working.
+                share.Write("codex", new { device = share.Device, name = share.Name, samples = own.Select(s => new[] { s.AtMs, s.Percent, s.ResetMs }),
+                    tokens = own.Where(s => s.Weight > 0).Select(s => new[] { s.AtMs, (long)Math.Round(s.Weight) }) });
                 _sharedCount = own.Length; _sharedLast = own[^1].AtMs;
             }
             foreach (var file in share.ReadShared("codex", now))
@@ -272,14 +307,20 @@ internal sealed class CodexWeeklyMonitor(IReadOnlyList<string> roots, Func<Drive
                     List<CodexWeeklySample>? apart = null;
                     if (file.Person is null && file.Device is { } device && !devices.TryGetValue(device, out apart)) devices[device] = apart = [];
                     var (read, lastRead) = (0, 0L);
+                    // What each request spent; NaN for a device whose version does not share it (split evenly then).
+                    var spent = new Dictionary<long, double>();
+                    var weighed = file.Document.RootElement.ValueKind == JsonValueKind.Object && file.Document.RootElement.TryGetProperty("tokens", out _);
+                    foreach (var row in DriveShare.Rows(file.Document, "tokens"))
+                        if (row.Length == 2 && row[1] >= 0) spent[row[0]] = row[1];
                     // Another device's numbers: a percent and a reset within the week after the reading, or skipped.
                     foreach (var row in DriveShare.Rows(file.Document, "samples"))
                         if (row.Length == 3 && row[0] >= oldest && row[0] <= now.ToUnixTimeMilliseconds() + 60 * 60_000
                             && row[1] is >= 0 and <= 100 && row[2] > row[0] && row[2] - row[0] <= 8L * 24 * 60 * 60_000)
                         {
-                            merged.TryAdd(row[0], new CodexWeeklySample(row[0], (int)row[1], row[2], Person: person));
-                            if (apart is not null) apart.Add(new CodexWeeklySample(row[0], (int)row[1], row[2]));
-                            else alone.TryAdd(row[0], new CodexWeeklySample(row[0], (int)row[1], row[2], Person: person));
+                            var weight = weighed ? spent.GetValueOrDefault(row[0]) : double.NaN;
+                            merged.TryAdd(row[0], new CodexWeeklySample(row[0], (int)row[1], row[2], Person: person, Weight: weight));
+                            if (apart is not null) apart.Add(new CodexWeeklySample(row[0], (int)row[1], row[2], Weight: weight));
+                            else alone.TryAdd(row[0], new CodexWeeklySample(row[0], (int)row[1], row[2], Person: person, Weight: weight));
                             read++; lastRead = Math.Max(lastRead, row[0]);
                         }
                     note.Append($" | {(file.Person is { } who ? "@" + who + " " : "")}{DriveShare.Label(file.Document)}: samples {read} (last {DriveShare.When(lastRead)})");
@@ -291,7 +332,7 @@ internal sealed class CodexWeeklyMonitor(IReadOnlyList<string> roots, Func<Drive
         var named = devices.OrderByDescending(pair => pair.Value.Select(s => s.AtMs).DefaultIfEmpty().Max()).ToArray();
         for (var d = 0; d < named.Length; d++)
             foreach (var sample in named[d].Value) alone.TryAdd(sample.AtMs, sample with { Person = people.Count + 1 + d });
-        if (mine && week is not null && CodexWeeklyMath.Week(alone.Values.ToArray(), now, people.Count + named.Length) is { } ownWeek)
+        if (mine && week is not null && CodexWeeklyMath.Week(alone.Values.ToArray(), now, people.Count + named.Length, named.Length) is { } ownWeek)
         {
             var pcAlone = Math.Min(ownWeek.ThisPc, week.ThisPc);
             var parted = ownWeek.People?.Skip(people.Count).ToArray() ?? [];
