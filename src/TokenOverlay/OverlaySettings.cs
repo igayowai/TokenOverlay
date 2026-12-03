@@ -90,6 +90,10 @@ internal sealed class OverlaySettings
         public int? AnchorMode { get; set; }
         public int? ClaudeAnchorMode { get; set; }
         public int? CodexAnchorMode { get; set; }
+        // The other apps (2026-12-03); missing in older files, which then keep Claude's choice for them.
+        public int? OpenCodeAnchorMode { get; set; }
+        public int? DeepSeekAnchorMode { get; set; }
+        public int? AntigravityAnchorMode { get; set; }
         public bool? ContextRingEnabled { get; set; }
         public bool? CpuMeterEnabled { get; set; }
         public bool? CacheHitLineEnabled { get; set; }
@@ -119,6 +123,9 @@ internal sealed class OverlaySettings
     // Placement, chosen for each app on its own.
     public AnchorMode ClaudeAnchorMode { get; set; }
     public AnchorMode CodexAnchorMode { get; set; }
+    public AnchorMode OpenCodeAnchorMode { get; set; }
+    public AnchorMode DeepSeekAnchorMode { get; set; }
+    public AnchorMode AntigravityAnchorMode { get; set; }
     // The context-window ring on top of the capsule.
     public bool ContextRingEnabled { get; set; } = true;
     // A CPU meter (like Task Manager's tray icon) in the empty space left of the context ring, which makes the overlay
@@ -152,6 +159,9 @@ internal sealed class OverlaySettings
             SettingsVersion = CurrentSettingsVersion,
             ClaudeAnchorMode = AnchorMode.InsideBottomRight,
             CodexAnchorMode = AnchorMode.InsideBottomRight,
+            OpenCodeAnchorMode = AnchorMode.InsideBottomRight,
+            DeepSeekAnchorMode = AnchorMode.InsideBottomRight,
+            AntigravityAnchorMode = AnchorMode.InsideBottomRight,
             VisibleFields = DefaultVisibleFields,
             CollapsedPrimaryField = DisplayField.Total,
             CollapsedSecondaryField = DisplayField.ContextPercent,
@@ -213,6 +223,11 @@ internal sealed class OverlaySettings
             // Before the per-app choice there was one for both apps.
             settings.ClaudeAnchorMode = SanitizeAnchorMode(persisted.ClaudeAnchorMode ?? persisted.AnchorMode);
             settings.CodexAnchorMode = SanitizeAnchorMode(persisted.CodexAnchorMode ?? persisted.AnchorMode);
+            // Before these apps had their own, they used Claude's.
+            var claude = persisted.ClaudeAnchorMode ?? persisted.AnchorMode;
+            settings.OpenCodeAnchorMode = SanitizeAnchorMode(persisted.OpenCodeAnchorMode ?? claude);
+            settings.DeepSeekAnchorMode = SanitizeAnchorMode(persisted.DeepSeekAnchorMode ?? claude);
+            settings.AntigravityAnchorMode = SanitizeAnchorMode(persisted.AntigravityAnchorMode ?? claude);
             settings.ContextRingEnabled = persisted.ContextRingEnabled ?? true;
             settings.CpuMeterEnabled = persisted.CpuMeterEnabled ?? false;
             settings.CacheHitLineEnabled = persisted.CacheHitLineEnabled ?? true;
@@ -249,6 +264,9 @@ internal sealed class OverlaySettings
             AnchorMode = (int)SanitizeAnchorMode((int)ClaudeAnchorMode),
             ClaudeAnchorMode = (int)SanitizeAnchorMode((int)ClaudeAnchorMode),
             CodexAnchorMode = (int)SanitizeAnchorMode((int)CodexAnchorMode),
+            OpenCodeAnchorMode = (int)SanitizeAnchorMode((int)OpenCodeAnchorMode),
+            DeepSeekAnchorMode = (int)SanitizeAnchorMode((int)DeepSeekAnchorMode),
+            AntigravityAnchorMode = (int)SanitizeAnchorMode((int)AntigravityAnchorMode),
             ContextRingEnabled = ContextRingEnabled,
             CpuMeterEnabled = CpuMeterEnabled,
             CacheHitLineEnabled = CacheHitLineEnabled,
@@ -293,12 +311,25 @@ internal sealed class OverlaySettings
 
     public void Save(string? settingsPath = null) => TrySave(settingsPath);
 
-    public AnchorMode AnchorFor(HostApp app) => app == HostApp.Codex ? CodexAnchorMode : ClaudeAnchorMode;
+    public AnchorMode AnchorFor(HostApp app) => app switch
+    {
+        HostApp.Codex => CodexAnchorMode,
+        HostApp.OpenCode => OpenCodeAnchorMode,
+        HostApp.DeepSeekHarness => DeepSeekAnchorMode,
+        HostApp.Antigravity => AntigravityAnchorMode,
+        _ => ClaudeAnchorMode
+    };
 
     public void SetAnchor(HostApp app, AnchorMode mode)
     {
-        if (app == HostApp.Codex) CodexAnchorMode = mode;
-        else ClaudeAnchorMode = mode;
+        switch (app)
+        {
+            case HostApp.Codex: CodexAnchorMode = mode; break;
+            case HostApp.OpenCode: OpenCodeAnchorMode = mode; break;
+            case HostApp.DeepSeekHarness: DeepSeekAnchorMode = mode; break;
+            case HostApp.Antigravity: AntigravityAnchorMode = mode; break;
+            default: ClaudeAnchorMode = mode; break;
+        }
     }
 
     public bool SelectCollapsedField(CollapsedSlot slot, DisplayField field)
