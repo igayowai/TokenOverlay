@@ -1297,6 +1297,18 @@ internal static class ClaudeChecks
         preferred.Dispose();
         Check(OverlaySettings.ParseJson("""{"SettingsVersion":1}""").Settings is { ClaudeAnchorMode: AnchorMode.InsideBottomRight, CodexAnchorMode: AnchorMode.InsideBottomRight },
             "settings: a file without any placement gets the bottom right");
+        // The other apps (2026-12-03): their own placement; an older file without it keeps Claude's for them.
+        var olderFile = OverlaySettings.ParseJson("""{"SettingsVersion":1,"ClaudeAnchorMode":3,"CodexAnchorMode":1}""").Settings;
+        var others = new[] { HostApp.OpenCode, HostApp.DeepSeekHarness, HostApp.Antigravity };
+        var followed = others.All(a => olderFile.AnchorFor(a) == AnchorMode.TitleBarTopRight);
+        olderFile.SetAnchor(HostApp.Antigravity, AnchorMode.InsideTopRight);
+        olderFile.SetAnchor(HostApp.OpenCode, AnchorMode.Auto);
+        var reread = OverlaySettings.ParseJson(olderFile.Serialize()).Settings;
+        Check(followed && reread.AnchorFor(HostApp.Antigravity) == AnchorMode.InsideTopRight && reread.AnchorFor(HostApp.OpenCode) == AnchorMode.Auto
+            && reread.AnchorFor(HostApp.DeepSeekHarness) == AnchorMode.TitleBarTopRight && reread.AnchorFor(HostApp.Claude) == AnchorMode.TitleBarTopRight
+            && reread.AnchorFor(HostApp.Codex) == AnchorMode.InsideTopRight
+            && OverlaySettings.CreateDefault() is { OpenCodeAnchorMode: AnchorMode.InsideBottomRight, DeepSeekAnchorMode: AnchorMode.InsideBottomRight, AntigravityAnchorMode: AnchorMode.InsideBottomRight },
+            "settings: OpenCode, DeepSeek Harness and Antigravity keep their own placement; an older file gives them Claude's; new ones start bottom right");
         var sub = new ClaudeTurnReader();
         sub.ProcessLine(User("s1", 0));
         sub.ProcessLine(Cached("q1", 1, 10, 30_000, 0, 0, 30_000));

@@ -23,7 +23,8 @@ internal sealed partial class OverlayContext
         _resetManualMenuItem.Click += (_, _) => ResetManualPlacement();
 
         // Each app keeps its own placement.
-        foreach (var (app, name) in new[] { (HostApp.Claude, "Claude 배치"), (HostApp.Codex, "Codex 배치") })
+        foreach (var (app, name) in new[] { (HostApp.Claude, "Claude 배치"), (HostApp.Codex, "Codex 배치"),
+                     (HostApp.OpenCode, "OpenCode 배치"), (HostApp.DeepSeekHarness, "DeepSeek Harness 배치"), (HostApp.Antigravity, "Antigravity 배치") })
         {
             var appMenu = new ToolStripMenuItem(name);
             AddAnchorMenu(appMenu, app, "제목 표시줄 오른쪽", AnchorMode.TitleBarTopRight);
