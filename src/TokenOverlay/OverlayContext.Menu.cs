@@ -203,6 +203,18 @@ internal sealed partial class OverlayContext
         menu.Opening += (_, _) => RefreshClaudeModState();
         RefreshClaudeModState();
         settingsMenu.DropDownItems.Add(claudeModItem);
+        // Antigravity's own /compact sent before the Gemini cache goes cold (AntigravityCompactor, 2026-12-03).
+        var antigravityCompactItem = new ToolStripMenuItem("Antigravity 자동 압축") { Checked = _settings.AntigravityCompactEnabled,
+            ToolTipText = $"컨텍스트 {AntigravityCompactor.At / 1000}K 이상 대화가 답을 마치고 {AntigravityCompactor.Quiet.TotalMinutes:0}분 조용하면 "
+                + $"캐시가 식기 전에 Antigravity의 /compact로 압축 ({AntigravityCompactor.Late.TotalMinutes:0}분 넘게 쉰 대화는 안 함) · 창은 건드리지 않음 · 압축된 대화는 캡슐에 '압축됨'" };
+        antigravityCompactItem.Click += (_, _) =>
+        {
+            _settings.AntigravityCompactEnabled = !_settings.AntigravityCompactEnabled;
+            antigravityCompactItem.Checked = _antigravityCompactor.Enabled = _settings.AntigravityCompactEnabled;
+            if (!_settings.TrySave(_settingsPath)) NotifySaveFailure("Antigravity 자동 압축 설정을 저장하지 못했음.");
+            DiagnosticLog.Info("antigravity-compact", _settings.AntigravityCompactEnabled ? "switched on" : "switched off");
+        };
+        settingsMenu.DropDownItems.Add(antigravityCompactItem);
 
         // Model-rate telemetry is always on while the overlay runs: there is no off switch, the item shows each
         // app's state and a click connects again. Disconnecting is only offered together with quitting (below).

@@ -153,6 +153,17 @@ internal static class AntigravityChecks
         Check(source.Read(window).Snapshot is { ContextUsedTokens: 45_000, ContextWindowTokens: 512_000 } s45
             && Math.Abs(s45.ContextFill!.Value - 45_000 / 512_000.0) < 1e-12 && s45.RingNote == "Flash Worker\n512K",
             "the ring follows the newest gen row's own context count when it has one, even in a big row");
+        // Just compacted (2026-12-03): the newest step a checkpoint → "압축됨" in green where the limit was; the next step ends it.
+        var nextIdx = steps.Max(s => s.Index) + 1;
+        Database(Path.Combine(home, "conversation_summaries.db"), "update conversation_summaries set status = 'CASCADE_RUN_STATUS_IDLE' where conversation_id = 'conv-a'");
+        Database(Path.Combine(home, "conversations", "conv-a.db"), StepsSql([new(nextIdx, AntigravityCompactor.Checkpoint, T(1, B + 900_000))]));
+        var done = source.Read(window).Snapshot;
+        Check(done is { RingNote: "Flash Worker\n압축됨", RingNoteDone: true, RingNoteAlert: false, ContextWindowTokens: 512_000 }
+            && TurnPresentation.Create(done) is { RingNote: "Flash Worker\n압축됨", RingNoteDone: true },
+            "a chat whose newest step is a compaction checkpoint shows 압축됨 (green) in place of the limit");
+        Database(Path.Combine(home, "conversations", "conv-a.db"), StepsSql([new(nextIdx + 1, 14, Input(960_000))]));
+        Check(source.Read(window).Snapshot is { RingNote: "Flash Worker\n512K", RingNoteDone: false },
+            "the next step after the checkpoint brings the limit back");
         Directory.Delete(home, true);
 
         Check(CodexWindowLocator.ClassifyExecutablePath(@"C:\Users\u\AppData\Local\Programs\Antigravity\Antigravity.exe") == HostApp.Antigravity
@@ -196,10 +207,16 @@ internal static class AntigravityChecks
         CodexWindowInfo Host(uint dpi) => new(new IntPtr(1), new IntRect(0, 0, 4000, 1200), new IntRect(0, 0, 4000, 1200), null,
             new IntRect(0, 0, 4000, 1200), dpi, new WindowChromeMetrics(36, 24, 4, 4, 4));
         var drafts = new List<string>();
+        // Draft (2026-12-03): the same capsule just after a compaction, "압축됨" in green where the limit was.
+        var compactedLive = live is { RingNote: { } note } ? live with { RingNote = note[..(note.LastIndexOf('\n') + 1)] + AntigravitySource.CompactedText, RingNoteDone = true } : null;
+        // The plain picture keeps the limit's line even when the newest real chat is the one just compacted.
+        if (live is { RingNoteDone: true }) live = live with { RingNote = ContextUsage.Note(live.Turn?.Model, live.ContextWindowTokens), RingNoteDone = false };
         if (live is not null)
-            foreach (var (name, kind) in new[] { ("antigravity-dark", OverlayThemeKind.Dark), ("antigravity-light", OverlayThemeKind.Light) })
+            foreach (var (name, kind, pictured) in new[] { ("antigravity-dark", OverlayThemeKind.Dark, live), ("antigravity-light", OverlayThemeKind.Light, live),
+                         ("antigravity-compacted-dark", OverlayThemeKind.Dark, compactedLive), ("antigravity-compacted-light", OverlayThemeKind.Light, compactedLive) })
             {
-                var shownDraft = TurnPresentation.Create(live with { ThreadTitle = "긴 문서 요약" }) with { CpuMeter = true };
+                if (pictured is null) continue;
+                var shownDraft = TurnPresentation.Create(pictured with { ThreadTitle = "긴 문서 요약" }) with { CpuMeter = true };
                 using var form = new TokenStripForm();
                 _ = form.Handle;
                 form.SetPresentation(shownDraft);
@@ -212,6 +229,33 @@ internal static class AntigravityChecks
                 bitmap.Save(file);
                 drafts.Add(file);
             }
+        // Auto compaction (AntigravityCompactor): due only when idle, answered, ≥300k and 10–20 quiet minutes; never
+        // twice in a row (a checkpoint step newest), never with work still running; the request names the chat as JSON.
+        {
+            static AntigravityStep At(long idx, int type, long ms) => new(idx, type, T(1, B + ms));
+            var answered = AntigravityCompactor.TailOf([At(4, 15, 60_000), At(3, 132, 50_000), At(2, 15, 40_000), At(1, 14, 30_000), At(0, 15, 1_000)]);
+            var unanswered = AntigravityCompactor.TailOf([At(2, 14, 60_000), At(1, 15, 40_000), At(0, 14, 30_000)]);
+            var compacted = AntigravityCompactor.TailOf([At(3, 23, 60_000), At(2, 14, 59_000), At(1, 15, 40_000), At(0, 14, 30_000)]);
+            Check(answered is { NewestIdx: 4, NewestType: 15, Answered: true, LastAtMs: B + 60_000 }
+                && unanswered is { Answered: false } && compacted is { NewestType: 23 } && AntigravityCompactor.TailOf([]) is null,
+                "compaction: a chat's tail — newest step, last time, last input answered");
+            var end = DateTimeOffset.FromUnixTimeMilliseconds(B + 60_000);
+            const string Idle = "CASCADE_RUN_STATUS_IDLE";
+            bool Due(string status, bool busy, AntigravityCompactor.Tail tail, long context, double minutes) =>
+                AntigravityCompactor.Due(status, busy, tail, context, end.AddMinutes(minutes));
+            var a = answered!.Value;
+            Check(Due(Idle, false, a, 300_000, 10) && Due(Idle, false, a, 900_000, 19.9)
+                && !Due(Idle, false, a, 299_999, 12) && !Due(Idle, false, a, 400_000, 9.9) && !Due(Idle, false, a, 400_000, 20)
+                && !Due("CASCADE_RUN_STATUS_RUNNING", false, a, 400_000, 12) && !Due(Idle, true, a, 400_000, 12)
+                && !Due(Idle, false, unanswered!.Value, 400_000, 12) && !Due(Idle, false, compacted!.Value, 400_000, 12),
+                "compaction: due at ≥300k after 10 and before 20 quiet minutes, idle, answered, not just compacted");
+            using var body = System.Text.Json.JsonDocument.Parse(AntigravityCompactor.RequestBody("ab\"c"));
+            var info = body.RootElement.GetProperty("items")[0].GetProperty("item").GetProperty("slashCommand").GetProperty("info");
+            Check(body.RootElement.GetProperty("cascadeId").GetString() == "ab\"c" && info.GetProperty("name").GetString() == "compact"
+                && info.GetProperty("type").GetString() == "SLASH_COMMAND_TYPE_SYSTEM",
+                "compaction: the request carries the chat id and the compact command item as the app's menu sends it");
+        }
+
         return new { Passed = checks.Count, Checks = checks, Real = real, Drafts = drafts };
     }
 }
