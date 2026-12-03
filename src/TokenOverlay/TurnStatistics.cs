@@ -600,6 +600,7 @@ internal static class TurnPresentation
             ContextFill = status is null ? snapshot?.ContextFill : null,
             RingNote = status is null ? snapshot?.RingNote : null,
             RingNoteAlert = status is null && snapshot?.RingNoteAlert == true,
+            RingNoteDone = status is null && snapshot?.RingNoteDone == true,
             WorkerLine = status is null ? snapshot?.DeepSeek?.Line : null,
             WorkerSubLine = status is null ? snapshot?.DeepSeek?.TtftLine : null,
             WorkerThirdLine = status is null ? snapshot?.DeepSeek?.PureLine : null,

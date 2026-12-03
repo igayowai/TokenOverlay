@@ -869,7 +869,8 @@ internal sealed partial class TokenStripForm
         for (var i = 0; i < lines.Length; i++)
             TextRenderer.DrawText(graphics, lines[i], noteFont, new Rectangle(box.Left, top + i * lineHeight, box.Width, lineHeight),
                 i == 0 ? _palette.Label
-                : i == lines.Length - 1 && _presentation.RingNoteAlert ? OverlayThemePalette.CacheBarColor(CacheLevel.Middle) : _palette.Value,
+                : i == lines.Length - 1 && _presentation.RingNoteAlert ? OverlayThemePalette.CacheBarColor(CacheLevel.Middle)
+                : i == lines.Length - 1 && _presentation.RingNoteDone ? OverlayThemePalette.CacheBarColor(CacheLevel.Fresh) : _palette.Value,
                 AutoCapsule.Flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 

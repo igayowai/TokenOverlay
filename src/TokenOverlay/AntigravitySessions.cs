@@ -211,6 +211,7 @@ internal sealed class AntigravitySource
     private const long RouteVersionBase = 1L << 44;
     private const long SessionVersionBase = -(1L << 39);
     internal const string CliSource = "CORTEX_TRAJECTORY_SOURCE_CLI";
+    internal const string CompactedText = "압축됨";
     // Gen rows above this carry the whole prompt; they are left alone.
     private const int SmallGenRow = 256 * 1024;
     private static readonly Regex ViewTime = new(@"last_user_view_time\s*:?\s*\{\s*seconds\s*:\s*(\d+)(?:\s+nanos\s*:\s*(\d+))?", RegexOptions.CultureInvariant);
@@ -314,13 +315,19 @@ internal sealed class AntigravitySource
             var budget = AntigravitySteps.LastModel(steps) is long last && _models.TryGetValue(last, out var known) ? known.Budget : 0;
             var t = read.Turn;
             var context = appContext ?? read.Context;
+            // Just compacted (by the overlay or by hand): the newest step is the checkpoint; "압축됨" takes the limit's line
+            // until the chat moves on (2026-12-03).
+            var compacted = steps.Count > 0 && steps.MaxBy(s => s.Index).Type == AntigravityCompactor.Checkpoint;
             _snapshot = new TokenSnapshot(id, database, t?.Total ?? 0, t?.Input ?? 0, t?.Cached ?? 0, t?.Output ?? 0, 0,
                 context, budget, DateTime.UtcNow)
             {
                 Turn = t, ThreadTitle = title, App = HostApp.Antigravity, History = new TurnHistory(read.Recent),
                 // The ring counts against the budget Antigravity itself keeps for the model's context.
                 ContextFill = budget > 0 && context > 0 ? (double)context / budget : null,
-                RingNote = budget > 0 ? ContextUsage.Note(read.Model, budget) : null
+                RingNote = budget <= 0 ? null
+                    : compacted ? (ModelNames.Short(read.Model) is { } name ? name + "\n" : "") + CompactedText
+                    : ContextUsage.Note(read.Model, budget),
+                RingNoteDone = budget > 0 && compacted
             };
             _probe = probe;
             return (id, _snapshot, null);

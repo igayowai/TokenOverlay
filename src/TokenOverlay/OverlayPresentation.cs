@@ -39,6 +39,8 @@ internal sealed record OverlayPresentation(
     public string? RingNote { get; init; }
     // The ring's last line is a call to act ("압축 좋음", 2026-11-19), drawn in amber instead of the value colour.
     public bool RingNoteAlert { get; init; }
+    // The ring's last line says the chat was just compacted ("압축됨", 2026-12-03), drawn in green.
+    public bool RingNoteDone { get; init; }
     // The CPU meter at the left end of the ring's row, which then runs the capsule's full width (the setting); its
     // reading is the form's own, redrawn once a second without a new layout.
     public bool CpuMeter { get; init; }

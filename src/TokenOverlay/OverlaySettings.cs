@@ -95,6 +95,7 @@ internal sealed class OverlaySettings
         public bool? CacheHitLineEnabled { get; set; }
         public bool? ProviderLineEnabled { get; set; }
         public bool? CacheWarningEnabled { get; set; }
+        public bool? AntigravityCompactEnabled { get; set; }
         public int? Theme { get; set; }
         public int? VisibleFields { get; set; }
         public int? CollapsedPrimaryField { get; set; }
@@ -129,6 +130,8 @@ internal sealed class OverlaySettings
     public bool ProviderLineEnabled { get; set; } = true;
     // A tray notice when an uncompacted Claude session with a large context is about to lose its cache (see CacheWatch).
     public bool CacheWarningEnabled { get; set; } = true;
+    // Antigravity chats compacted before Gemini's cache goes cold (see AntigravityCompactor); on unless switched off.
+    public bool AntigravityCompactEnabled { get; set; } = true;
     // Light or dark: as Windows' app mode (the default), or fixed.
     public ThemePreference Theme { get; set; }
     public DisplayField VisibleFields { get; set; }
@@ -215,6 +218,7 @@ internal sealed class OverlaySettings
             settings.CacheHitLineEnabled = persisted.CacheHitLineEnabled ?? true;
             settings.ProviderLineEnabled = persisted.ProviderLineEnabled ?? true;
             settings.CacheWarningEnabled = persisted.CacheWarningEnabled ?? true;
+            settings.AntigravityCompactEnabled = persisted.AntigravityCompactEnabled ?? true;
             settings.Theme = persisted.Theme is int theme && Enum.IsDefined((ThemePreference)theme) ? (ThemePreference)theme : ThemePreference.Auto;
             settings.VisibleFields = DisplayFieldRules.SanitizeVisible(
                 (DisplayField)(persisted.VisibleFields ?? (int)DefaultVisibleFields));
@@ -250,6 +254,7 @@ internal sealed class OverlaySettings
             CacheHitLineEnabled = CacheHitLineEnabled,
             ProviderLineEnabled = ProviderLineEnabled,
             CacheWarningEnabled = CacheWarningEnabled,
+            AntigravityCompactEnabled = AntigravityCompactEnabled,
             Theme = (int)Theme,
             VisibleFields = (int)DisplayFieldRules.SanitizeVisible(VisibleFields),
             CollapsedPrimaryField = (int)CollapsedPrimaryField,

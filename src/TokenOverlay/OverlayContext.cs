@@ -130,6 +130,8 @@ internal sealed partial class OverlayContext : ApplicationContext
         _openCodeGo2.Start();
         _openCodeGo3.Start();
         _anthropicCredits.Start();
+        _antigravityCompactor.Enabled = _settings.AntigravityCompactEnabled;
+        _antigravityCompactor.Start();
         DriveShare.DeviceAdded += OnDeviceAdded;
         _cacheWatch.Enabled = _settings.CacheWarningEnabled;
         _cacheWatch.Warned += OnCacheWarned;
@@ -635,7 +637,7 @@ internal sealed partial class OverlayContext : ApplicationContext
     {
         var shown = TurnPresentation.ChooseLines(TurnPresentation.Create(snapshot), _settings.CacheHitLineEnabled, _settings.ProviderLineEnabled);
         shown = WithFreeTokens(shown with { Sessions = SessionsFor(shown.App), CpuMeter = _settings.CpuMeterEnabled });
-        return _settings.ContextRingEnabled ? shown : shown with { ContextFill = null, RingNote = null, RingNoteAlert = false };
+        return _settings.ContextRingEnabled ? shown : shown with { ContextFill = null, RingNote = null, RingNoteAlert = false, RingNoteDone = false };
     }
 
     // The Ctrl list's table holds OpenCode Go's windows, no longer the recent turns, and the week's reset line the
@@ -643,6 +645,8 @@ internal sealed partial class OverlayContext : ApplicationContext
     // 빼자 저거는 유료청구때문에 못쓰겠다", after a day's limit passed went to the paid tier); OpenAiFreeTokens.cs stays
     // with its checks, not started. Without a key file its part is left out.
     private readonly OpenCodeGoMonitor _openCodeGo = new();
+    // Antigravity chats compacted through its own server before Gemini's cache goes cold (AntigravityCompactor.cs).
+    private readonly AntigravityCompactor _antigravityCompactor = new();
     // The second Go account, shown above the first (user, 2026-11-14).
     private readonly OpenCodeGoMonitor _openCodeGo2 = new(KeyFile.InAppData("opencode-go-key-2.dpapi"), "OpenCode Go 2", "opencode-go-2");
     // The third, above the second (user, 2026-11-15: "오픈코드 계정 3도 만듦 ... 오픈코드2 위에 붙여줘").
@@ -950,6 +954,7 @@ internal sealed partial class OverlayContext : ApplicationContext
             _openCodeGo2.Dispose();
             _openCodeGo3.Dispose();
             _anthropicCredits.Dispose();
+            _antigravityCompactor.Dispose();
             _updateTimer.Dispose();
             _cpu.Dispose();
             _gpu.Dispose();

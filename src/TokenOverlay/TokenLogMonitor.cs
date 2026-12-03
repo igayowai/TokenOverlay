@@ -32,6 +32,8 @@ internal sealed record TokenSnapshot(
     public string? RingNote { get; init; }
     // The ring note's last line is the Codex "압축 좋음" notice (CodexCompactHint), drawn in amber.
     public bool RingNoteAlert { get; init; }
+    // The ring note's last line says the chat was just compacted ("압축됨", Antigravity), drawn in green.
+    public bool RingNoteDone { get; init; }
     // Two more capsule rows (Claude): the latest DeepSeek Harness task, while it is recent.
     public DeepSeekTurn? DeepSeek { get; init; }
     // When this Claude session's tool calls launched the DeepSeek worker: only its own tasks get the rows above.

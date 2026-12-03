@@ -131,6 +131,11 @@ internal static partial class ProbeRunner
             WriteJson(args[1], DeepSeekChecks.Run(Path.GetDirectoryName(Path.GetFullPath(args[1]))!));
             return true;
         }
+        if (args.Count >= 2 && args[0] == "--antigravity-compact-probe")
+        {
+            WriteJson(args[1], new AntigravityCompactor().Inspect());
+            return true;
+        }
         if (args.Count >= 2 && args[0] == "--antigravity-tests")
         {
             PrepareWindowProbeDpiAwareness();
