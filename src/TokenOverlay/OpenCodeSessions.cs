@@ -247,7 +247,90 @@ internal sealed class OpenCodeSource
                 s => Sqlite.Bind(s, 1, title), s => { if (Sqlite.Text(s, 0) is { Length: > 0 } found) ids.Add(found); });
             if (ids.Count != 1)
                 return (null, null, ids.Count == 0 ? "현재 화면 제목과 일치하는 OpenCode 세션 없음" : "같은 제목의 OpenCode 세션이 여럿임");
-            var id = ids[0];
+            return ReadSession(db, ids[0], title);
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return (null, null, "Windows SQLite 없음");
+        }
+        finally
+        {
+            if (db != IntPtr.Zero) Sqlite.Close(db);
+        }
+    }
+
+    // A session known by its id (Paseo names the OpenCode session it runs).
+    internal (string? Id, TokenSnapshot? Snapshot, string? Error) ReadById(string id, string? title)
+    {
+        if (!File.Exists(_database)) return (null, null, "OpenCode 기록 파일 없음");
+        IntPtr db = IntPtr.Zero;
+        try
+        {
+            db = Sqlite.Open(_database);
+            if (db == IntPtr.Zero) return (null, null, "OpenCode 기록 읽기 대기");
+            string? listed = null;
+            Sqlite.Query(db, "select title from session_v2 where id = ?1", s => Sqlite.Bind(s, 1, id), s => listed = Sqlite.Text(s, 0));
+            return ReadSession(db, id, title ?? listed ?? "");
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return (null, null, "Windows SQLite 없음");
+        }
+        finally
+        {
+            if (db != IntPtr.Zero) Sqlite.Close(db);
+        }
+    }
+
+    // All tokens a session's requests spent (input, output, reasoning, cache read and write); null when unreadable.
+    internal long? SpentTokens(string id)
+    {
+        if (!File.Exists(_database)) return null;
+        IntPtr db = IntPtr.Zero;
+        try
+        {
+            db = Sqlite.Open(_database);
+            if (db == IntPtr.Zero) return null;
+            long? total = null;
+            var done = Sqlite.Query(db, "select coalesce(sum(coalesce(json_extract(data, '$.tokens.input'), 0) + coalesce(json_extract(data, '$.tokens.output'), 0)"
+                + " + coalesce(json_extract(data, '$.tokens.reasoning'), 0) + coalesce(json_extract(data, '$.tokens.cache.read'), 0)"
+                + " + coalesce(json_extract(data, '$.tokens.cache.write'), 0)), 0) from session_message where session_id = ?1 and type = 'assistant'",
+                s => Sqlite.Bind(s, 1, id), s => total = Sqlite.Long(s, 0));
+            return done ? total : null;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return null; }
+        finally
+        {
+            if (db != IntPtr.Zero) Sqlite.Close(db);
+        }
+    }
+
+    // Whether a session's newest model row is a compaction: a compaction is a row of its own ('compaction'), which the
+    // turn reader skips, so the last answer's context still reads as before it (seen 2026-12-05 in opencode.db). Null
+    // when unreadable.
+    internal bool? CompactedLast(string id)
+    {
+        if (!File.Exists(_database)) return null;
+        IntPtr db = IntPtr.Zero;
+        try
+        {
+            db = Sqlite.Open(_database);
+            if (db == IntPtr.Zero) return null;
+            string? newest = null;
+            var done = Sqlite.Query(db, "select type from session_message where session_id = ?1 and type in ('assistant', 'compaction')"
+                + " order by seq desc limit 1", s => Sqlite.Bind(s, 1, id), s => newest = Sqlite.Text(s, 0));
+            return done ? newest == "compaction" : null;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return null; }
+        finally
+        {
+            if (db != IntPtr.Zero) Sqlite.Close(db);
+        }
+    }
+
+    private (string? Id, TokenSnapshot? Snapshot, string? Error) ReadSession(IntPtr db, string id, string title)
+    {
+        {
 
             (long Count, long Updated) probe = (0, 0);
             Sqlite.Query(db, "select count(*), coalesce(max(time_updated), 0) from session_message where session_id = ?1",
@@ -293,14 +376,6 @@ internal sealed class OpenCodeSource
                 RingNote = point > 0 ? ContextUsage.Note(read.Model, point) : null
             };
             return (id, _snapshot, null);
-        }
-        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
-        {
-            return (null, null, "Windows SQLite 없음");
-        }
-        finally
-        {
-            if (db != IntPtr.Zero) Sqlite.Close(db);
         }
     }
 

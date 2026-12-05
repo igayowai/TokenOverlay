@@ -484,8 +484,9 @@ internal sealed partial class CacheWatch : IDisposable
     internal const int CompactCodeNeeded = 4;
     // A retry (`retry-<id>` in <session>.compact) is taken the other way by build 5 and up.
     internal const int RetryCodeNeeded = 5;
-    // The build of the mod this overlay carries (`code` in claude-mod's register.ts).
-    internal const int ModCode = 13;
+    // The build of the mod this overlay carries (`code` in claude-mod's register.ts). Build 14 (2026-12-05) runs on a Mac
+    // too (the Mac overlay's bridge folder, slashes); nothing changes for a Windows session, so ReloadHintCode stays 13.
+    internal const int ModCode = 14;
     // The last build whose change is worth a /reload-plugins: an older session is told so. Build 9 only named its
     // process for the CPU line, so the hint stayed at 8 then, not to ask every open session to reload for little (the
     // user's complaint, 2026-11-09). Build 10 stops compacting 1 second after an answer, which the user asked for;

@@ -36,6 +36,8 @@ internal sealed record TokenSnapshot(
     public bool RingNoteDone { get; init; }
     // Two more capsule rows (Claude): the latest DeepSeek Harness task, while it is recent.
     public DeepSeekTurn? DeepSeek { get; init; }
+    // Paseo: the agents the shown one started (PaseoSessions.cs), drawn where the outside worker's rows go.
+    public PaseoChildren? Children { get; init; }
     // When this Claude session's tool calls launched the DeepSeek worker: only its own tasks get the rows above.
     public IReadOnlyList<DateTimeOffset> WorkerCalls { get; init; } = [];
 
@@ -98,6 +100,12 @@ internal sealed class TokenLogMonitor : IDisposable
     }
 
     public bool PinActiveSession { get; set; }
+
+    // Root sessions of any app, not only the Codex desktop app's (for chats another host started, by their thread id).
+    public bool AnyApp { get; init; }
+
+    // The newest token count of a rollout file, read whole; null when it has none or cannot be read.
+    internal static TokenSnapshot? ReadLatest(string path) => TryReadLatestTokenSnapshot(path, SafeGetLastWriteUtc(path));
 
     // For a bug report: whether the last connected chat's log was found and why it was or was not used.
     // The first line's app name, source and version, sizes and timings only; never the chat's content.
@@ -374,9 +382,10 @@ internal sealed class TokenLogMonitor : IDisposable
             }
 
             // Desktop builds name themselves differently ("Codex Desktop", "codex_work_desktop"); the CLI and editor plugins never say desktop.
-            if (!payload.TryGetProperty("originator", out var originator)
+            // A monitor for another host's chats (Paseo runs Codex as "codex_cli_rs") takes any app.
+            if (!AnyApp && (!payload.TryGetProperty("originator", out var originator)
                 || originator.ValueKind != JsonValueKind.String
-                || originator.GetString()?.Contains("desktop", StringComparison.OrdinalIgnoreCase) != true)
+                || originator.GetString()?.Contains("desktop", StringComparison.OrdinalIgnoreCase) != true))
             {
                 _rootSessionCache[path] = false;
                 return false;

@@ -1,0 +1,258 @@
+using System.Diagnostics;
+
+namespace TokenOverlay;
+
+// --dock-pills-tests <json>: the pills' numbers and colours, Antigravity's limits answer, and the picture's size.
+// --dock-pills-probe <json> [png folder]: what the pills would show on this PC now (numbers, dock found, timings) and,
+// with a folder, the real readings and sample states rendered in both themes at the dock's dpi.
+internal static class DockPillsChecks
+{
+    private static Bitmap? NoLogo(HostApp app, int size) => null;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
+
+    public static object Run()
+    {
+        var results = new List<object>();
+        void Check(string name, bool ok, object? seen = null) => results.Add(new { name, ok, seen });
+        var now = DateTimeOffset.Parse("2026-12-04T00:00:00Z");
+
+        const string answer = """
+            {"response":{"groups":[
+              {"displayName":"Gemini Models","buckets":[
+                {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.9858943,"resetTime":"2026-12-10T12:41:23Z"},
+                {"bucketId":"gemini-5h","window":"5h","resetTime":"2026-12-03T23:41:23Z"}]},
+              {"displayName":"Claude and GPT models","buckets":[
+                {"bucketId":"3p-5h","window":"5h","remainingFraction":0.5,"resetTime":"2026-12-04T02:00:00Z"}]}],
+             "description":"x"}}
+            """;
+        var parsed = AntigravityQuota.Parse(answer);
+        Check("antigravity: Gemini group's weekly share", parsed?.Week?.Left is > 0.985 and < 0.986, parsed?.Week?.Left);
+        Check("antigravity: a bucket without remainingFraction is empty (0), not the other group's", parsed?.FiveHours?.Left == 0, parsed?.FiveHours?.Left);
+        Check("antigravity: no Gemini group → null", AntigravityQuota.Parse("""{"response":{"groups":[{"displayName":"Claude and GPT models","buckets":[]}]}}""") is null);
+        Check("antigravity: not JSON → null", AntigravityQuota.Parse("<html>") is null);
+
+        var week = DockPillsMath.Window(parsed?.Week, TimeSpan.FromDays(7), now);
+        Check("window: used is what is not left", week.Used is > 0.014 and < 0.015, week.Used);
+        Check("window: time gone from the reset and the length (6.53 of 7 days left)", week.Elapsed is > 0.067 and < 0.068, week.Elapsed);
+        var past = DockPillsMath.Window(parsed?.FiveHours, TimeSpan.FromHours(5), now);
+        Check("window: past its reset → unused, time unknown", past.Used == 0 && past.Elapsed is null);
+        Check("gone: half of five hours", DockPillsMath.Gone(now.AddHours(2.5), TimeSpan.FromHours(5), now) is > 0.499 and < 0.501);
+        Check("value: rounded, never 100 % before it is", DockPillsMath.Value(0.014) == "1%" && DockPillsMath.Value(0.996) == "99%"
+            && DockPillsMath.Value(1) == "100%" && DockPillsMath.Value(0) == "0%", DockPillsMath.Value(0.996));
+        Check("value: unknown", DockPillsMath.Value(null) == "—");
+        Check("level: below 50 % used is green",
+            DockPillsMath.Level(0.14) == CacheLevel.Fresh && DockPillsMath.Level(Math.BitDecrement(0.5)) == CacheLevel.Fresh);
+        Check("level: from 50 % to below 80 % used is amber",
+            DockPillsMath.Level(0.5) == CacheLevel.Middle && DockPillsMath.Level(0.61) == CacheLevel.Middle
+            && DockPillsMath.Level(Math.BitDecrement(0.8)) == CacheLevel.Middle);
+        Check("level: 80 % used and above is red",
+            DockPillsMath.Level(0.8) == CacheLevel.Soon && DockPillsMath.Level(1) == CacheLevel.Soon);
+
+        var nowMs = now.ToUnixTimeMilliseconds();
+        var codex = new CodexWeek(nowMs - 2 * 86_400_000L, nowMs + 5 * 86_400_000L, 36, 20);
+        var claude = new WeeklyWindow(nowMs - 86_400_000, null, 29, 10, 0);
+        var go = new OpenCodeGoMonitor.Window("월간", 12, false, now.AddDays(2));
+        var goMonthDays = (go.ResetsAt!.Value - go.ResetsAt.Value.AddMonths(-1)).TotalDays;
+        var goGone = 1 - 2 / goMonthDays;
+        var pills = DockPillsMath.Build(parsed, codex, claude, go, now);
+        Check("build: order, apps and Antigravity's tags", string.Join(",", pills.Select(p => p.App + p.Tag)) == "Antigravity5h,Antigravity주,Codex,Claude,OpenCode",
+            string.Join(",", pills.Select(p => p.App + p.Tag)));
+        Check("build: used percent as read", DockPillsMath.Value(pills[2].Used) == "36%" && DockPillsMath.Value(pills[3].Used) == "29%"
+            && DockPillsMath.Value(pills[4].Used) == "12%", string.Join(",", pills.Select(p => DockPillsMath.Value(p.Used))));
+        Check("build: time gone (Codex 2 of 7 days, Claude 1 of 7, OpenCode's month with 2 days left)",
+            pills[2].Elapsed is > 0.285 and < 0.286 && pills[3].Elapsed is > 0.142 and < 0.143
+            && goMonthDays is >= 28 and <= 31 && pills[4].Elapsed is { } goElapsed && Math.Abs(goElapsed - goGone) < 1e-9,
+            string.Join(",", pills.Select(p => p.Elapsed?.ToString("0.000") ?? "-")));
+        var running = DockPillsMath.Build((new LimitWindow(0.5, now.AddHours(2)), new LimitWindow(0.5, now.AddDays(3))), null, null, null, now);
+        Check("build: the five-hour pill has no time bar, the weekly one has", running[0].Elapsed is null && running[0].Used == 0.5 && running[1].Elapsed is > 0.57 and < 0.58);
+        var over = DockPillsMath.Build(null, codex with { ResetMs = nowMs - 1 }, null, go with { ResetsAt = now.AddMinutes(-1) }, now);
+        Check("build: a week past its reset is unused again", over[2].Used == 0 && over[4].Used == 0 && over[2].Elapsed is null);
+        Check("build: nothing known → dashes", over[0].Used is null && over[1].Used is null && over[3].Used is null);
+        Check("key: the time bar moving a percent redraws", DockPillsMath.Key(pills, _ => true)
+            != DockPillsMath.Key(pills.Select(p => p with { Elapsed = p.Elapsed + 0.011 }), _ => true));
+        Check("key: crossing a usage threshold redraws even when the displayed percent is unchanged",
+            new[] { 0.5, 0.8 }.All(threshold =>
+                DockPillsMath.Value(Math.BitDecrement(threshold)) == DockPillsMath.Value(threshold)
+                && DockPillsMath.Key([pills[1] with { Used = Math.BitDecrement(threshold) }], _ => true)
+                    != DockPillsMath.Key([pills[1] with { Used = threshold }], _ => true)));
+
+        LimitPill[] states =
+        [
+            pills[0] with { Used = 0.01, Elapsed = null },
+            pills[1] with { Used = 0.61, Elapsed = 0.75 },
+            pills[2] with { Used = 0.8, Elapsed = 0.95 },
+            pills[3] with { Used = null, Elapsed = null },
+            pills[4] with { Used = 0, Elapsed = 0 }
+        ];
+        using var icon = new Bitmap(55, 55);
+        using (var g = Graphics.FromImage(icon)) g.Clear(Color.Magenta);
+        Bitmap Logo(HostApp app, int size) => icon;
+        var dark = OverlayThemePalette.For(OverlayThemeKind.Dark);
+        var light = OverlayThemePalette.For(OverlayThemeKind.Light);
+        using var fallbackDpi = DockPillsMath.Render(states, 0, dark, Logo);
+        Check("render: zero dpi falls back to 96", fallbackDpi.Size == new Size(495, 28) && DockPillsMath.LogoSize(0) == 22);
+
+        foreach (var (palette, green, amber, red, track, divider, timeTrack) in new[]
+        {
+            (dark, Color.FromArgb(46, 174, 108), Color.FromArgb(218, 146, 24), Color.FromArgb(232, 72, 64), Color.FromArgb(50, 53, 62), 62, 56),
+            (light, Color.FromArgb(66, 198, 126), Color.FromArgb(242, 168, 34), Color.FromArgb(242, 100, 92), Color.FromArgb(252, 255, 255, 255), 52, 46)
+        })
+        {
+            using var small = DockPillsMath.Render(states, 96, palette, Logo);
+            using var big = DockPillsMath.Render(states, 240, palette, Logo);
+            var theme = palette == dark ? "dark" : "light";
+            // GDI+ can lose one RGB step when round-tripping the translucent white track.
+            bool IsTrack(Color pixel) => pixel.A == track.A && Math.Abs(pixel.R - track.R) <= 1
+                && Math.Abs(pixel.G - track.G) <= 1 && Math.Abs(pixel.B - track.B) <= 1;
+            Check($"render {theme}: exact 27.5 dip bitmap height under 32 dip",
+                small.Height == 28 && big.Height == 69, $"{small.Height}/{big.Height}");
+            Check($"render {theme}: widths scale with dpi and the first two pills share a logo",
+                small.Width == 495 && big.Width == 1238, $"{small.Width}/{big.Width}");
+            Check($"render {theme}: centred 22 dip logo outside, inner gap empty, service divider present",
+                big.GetPixel(27, 28).ToArgb() == Color.Magenta.ToArgb()
+                && big.GetPixel(54, 28).A > 128 && big.GetPixel(55, 28).A == 0
+                && big.GetPixel(27, 2).ToArgb() == Color.Magenta.ToArgb() && big.GetPixel(27, 54).ToArgb() == Color.Magenta.ToArgb()
+                && big.GetPixel(238, 28).A == 0
+                && big.GetPixel(428, 28).A == divider && big.GetPixel(428, 3).A == 0 && big.GetPixel(428, 62).A == 0);
+            Check($"render {theme}: low-fill corners stay transparent",
+                big.GetPixel(70, 0).A == 0 && big.GetPixel(229, 0).A == 0
+                && big.GetPixel(70, 55).A == 0 && big.GetPixel(229, 55).A == 0);
+            Check($"render {theme}: bottom row stays transparent at both dpis",
+                Enumerable.Range(0, big.Width).All(x => big.GetPixel(x, big.Height - 1).A == 0)
+                && Enumerable.Range(0, small.Width).All(x => small.GetPixel(x, small.Height - 1).A == 0));
+            Check($"render {theme}: vivid usage colours and minimum low-percent fill",
+                big.GetPixel(74, 28).ToArgb() == green.ToArgb() && IsTrack(big.GetPixel(80, 28))
+                && big.GetPixel(255, 28).ToArgb() == amber.ToArgb() && big.GetPixel(535, 28).ToArgb() == red.ToArgb(),
+                new[] { big.GetPixel(74, 28), big.GetPixel(80, 28), big.GetPixel(255, 28), big.GetPixel(535, 28) }.Select(color => color.Name));
+            Check($"render {theme}: unknown pill has the specified near-opaque track",
+                IsTrack(big.GetPixel(815, 28)), big.GetPixel(815, 28).Name);
+            Check($"render {theme}: 5h and unknown omit bars, zero elapsed has only the time track",
+                big.GetPixel(150, 64).A == 0 && big.GetPixel(880, 64).A == 0
+                && big.GetPixel(1100, 64).A == timeTrack && big.GetPixel(1210, 64).A == timeTrack);
+
+            // Sample the middle of the second pill and its bar, excluding the logo and divider.
+            (int First, int Last) Span(int row, int alpha)
+            {
+                var pixels = Enumerable.Range(244, 162).Where(x => big.GetPixel(x, row).A >= alpha);
+                return (pixels.DefaultIfEmpty(-1).First(), pixels.DefaultIfEmpty(-1).Last());
+            }
+            var pill = Span(28, 40);
+            var bar = Span(64, timeTrack / 2);
+            Check($"render {theme}: time bar and pill span the same 160 px with the logo outside",
+                pill == (245, 404) && bar == pill,
+                $"pill {pill.First}-{pill.Last}, bar {bar.First}-{bar.Last}");
+            Check($"render {theme}: elapsed fill and track use the slim bar",
+                big.GetPixel(265, 64).A > timeTrack && big.GetPixel(385, 64).A == timeTrack && big.GetPixel(385, 59).A == 0);
+
+            var earlyWeek = pills[1] with { Used = 0.14, Elapsed = 0.055 };
+            using var early = DockPillsMath.Render([earlyWeek], 240, palette, Logo);
+            using var late = DockPillsMath.Render([earlyWeek with { Elapsed = 0.75 }], 240, palette, Logo);
+            Check($"render {theme}: elapsed changes the time bar while 14 % used stays green",
+                early.GetPixel(81, 28).ToArgb() == green.ToArgb() && late.GetPixel(81, 28).ToArgb() == green.ToArgb()
+                && early.GetPixel(115, 64).A == timeTrack && late.GetPixel(115, 64).A > timeTrack);
+        }
+
+        LimitPill[] longNames = [states[0] with { Name = "Antigravity fallback" }, states[1] with { Name = "Joined name does not occupy space" }];
+        using var named = DockPillsMath.Render(longNames, 240, dark, NoLogo);
+        using var marked = DockPillsMath.Render(longNames, 240, dark, Logo);
+        using var shortJoinedName = DockPillsMath.Render([longNames[0], states[1]], 240, dark, NoLogo);
+        using var longTag = DockPillsMath.Render([longNames[0] with { Tag = "긴 태그가 들어가는 경우" }, longNames[1]], 240, dark, NoLogo);
+        Check("render: missing logo expands the lead once per service",
+            named.Width > marked.Width && named.Width == shortJoinedName.Width
+            && Enumerable.Range(0, 40).Any(x => Enumerable.Range(0, named.Height).Any(y => named.GetPixel(x, y).A > 0)));
+        var secondPillRight = longTag.Width - 1;
+        var secondPillLeft = Enumerable.Range(0, secondPillRight).Reverse().First(x => longTag.GetPixel(x, 28).A == 0) + 1;
+        Check("render: widest tag expands both pills",
+            secondPillRight - secondPillLeft + 1 > 160 && Math.Abs(longTag.Width - named.Width - 2 * (secondPillRight - secondPillLeft + 1 - 160)) <= 2);
+
+        // Display scale changed (Parsec drops 4K 250 % to FHD 150 %): the dock keeps its window, so the quick refresh must
+        // read the dpi again, and the pills window must keep the size it was given instead of WinForms' scaled guess.
+        using (var stand = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000) })
+        using (var pillsForm = new DockPillsForm())
+        using (var tiny = new Bitmap(100, 20))
+        {
+            stand.Show();
+            var refreshed = PowerToysDock.Refresh(new PowerToysDock.Found(stand.Handle, Rectangle.Empty, 1));
+            Check("dock refresh: reads the dpi again", refreshed is { } r && r.Dpi == PowerToysDock.Native.GetDpiForWindow(stand.Handle) && r.Dpi >= 96,
+                refreshed?.Dpi);
+            pillsForm.Present(tiny, new Point(-3000, -2000), stand.Handle);
+            var suggested = System.Runtime.InteropServices.Marshal.AllocHGlobal(16);
+            try
+            {
+                System.Runtime.InteropServices.Marshal.StructureToPtr(new PowerToysDock.Native.Rect { Left = -3000, Top = -2000, Right = -2700, Bottom = -1700 }, suggested, false);
+                SendMessage(pillsForm.Handle, 0x02E0, (IntPtr)((96 << 16) | 96), suggested);
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(suggested); }
+            PowerToysDock.Native.GetWindowRect(pillsForm.Handle, out var kept);
+            Check("pills window: a dpi change message keeps the drawn size", kept.Right - kept.Left == 100 && kept.Bottom - kept.Top == 20,
+                $"{kept.Right - kept.Left}x{kept.Bottom - kept.Top}");
+            pillsForm.HideNow();
+        }
+
+        return new { passed = results.Count(r => (bool)r.GetType().GetProperty("ok")!.GetValue(r)!), total = results.Count, results };
+    }
+
+    public static object Probe(string? pictures)
+    {
+        var clock = Stopwatch.StartNew();
+        var quota = AntigravityQuota.Read();
+        var quotaMs = clock.ElapsedMilliseconds;
+        clock.Restart();
+        var dock = PowerToysDock.Find();
+        var findMs = clock.ElapsedMilliseconds;
+        using var go = new OpenCodeGoMonitor(KeyFile.InAppData("opencode-go-key-2.dpapi"), "OpenCode Go 2", "opencode-go-2");
+        go.Refresh();
+        // Claude's and Codex's weeks are kept by the running overlay (their readers save state files), so the probe uses
+        // fixed example numbers for those two instead of starting second readers here.
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        const long day = 86_400_000;
+        var pills = DockPillsMath.Build(quota, new CodexWeek(nowMs - 2 * day, nowMs + 5 * day, 36, 0),
+            new WeeklyWindow(nowMs - day, null, 29, 0, 0), go.Month, DateTimeOffset.UtcNow);
+        if (pictures is not null) Draw(pills, dock?.Dpi ?? 240, dock?.Bounds.Height ?? 95, pictures);
+        return new
+        {
+            antigravity = quota is null ? null : new { five = quota.Value.FiveHours?.Left, week = quota.Value.Week?.Left },
+            quotaMs,
+            dock = dock is null ? null : new { dock.Value.Bounds.Width, dock.Value.Bounds.Height, dock.Value.Dpi, findMs },
+            logos = new[] { HostApp.Antigravity, HostApp.Codex, HostApp.Claude, HostApp.OpenCode }.Select(a => new { app = a.ToString(), found = DockLogos.Find(a) is not null }).ToArray(),
+            pills = pills.Select(p => new { app = p.App.ToString(), p.Tag, used = DockPillsMath.Value(p.Used), gone = p.Elapsed is { } e ? Math.Round(e * 100) : (double?)null }).ToArray()
+        };
+    }
+
+    // Both themes show the probe readings above and sample states below, on dock-coloured bands.
+    private static void Draw(LimitPill[] pills, uint dpi, int dockHeight, string folder)
+    {
+        Directory.CreateDirectory(folder);
+        LimitPill[] levels =
+        [
+            pills[0] with { Used = 0.30, Elapsed = null }, pills[1] with { Used = 0.52, Elapsed = 0.40 },
+            pills[2] with { Used = 0.85, Elapsed = 0.40 }, pills[3] with { Used = null, Elapsed = null }, pills[4] with { Used = 0.12, Elapsed = 0.71 }
+        ];
+        var scale = (dpi == 0 ? 96 : dpi) / 96.0;
+        var margin = (int)Math.Round(12.0 * scale);
+        var split = (int)Math.Round(6.0 * scale);
+        foreach (var (theme, bandColor, name) in new[]
+        {
+            (OverlayThemeKind.Dark, Color.FromArgb(32, 33, 36), "dark"),
+            (OverlayThemeKind.Light, Color.FromArgb(238, 238, 240), "light")
+        })
+        {
+            var palette = OverlayThemePalette.For(theme);
+            using var now = DockPillsMath.Render(pills, dpi, palette, DockLogos.Get);
+            using var sample = DockPillsMath.Render(levels, dpi, palette, DockLogos.Get);
+            using var picture = new Bitmap(Math.Max(now.Width, sample.Width) + 2 * margin, dockHeight * 2 + split);
+            using (var g = Graphics.FromImage(picture))
+            {
+                g.Clear(Color.FromArgb(120, 120, 124));
+                using var band = new SolidBrush(bandColor);
+                g.FillRectangle(band, 0, 0, picture.Width, dockHeight);
+                g.FillRectangle(band, 0, dockHeight + split, picture.Width, dockHeight);
+                g.DrawImageUnscaled(now, margin, (dockHeight - now.Height) / 2);
+                g.DrawImageUnscaled(sample, margin, dockHeight + split + (dockHeight - sample.Height) / 2);
+            }
+            picture.Save(Path.Combine(folder, $"dock-pills-{name}.png"), System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+}

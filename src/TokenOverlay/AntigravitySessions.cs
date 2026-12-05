@@ -285,6 +285,51 @@ internal sealed class AntigravitySource
             if (found.Count != 1)
                 return (null, null, found.Count == 0 ? "현재 화면 제목과 일치하는 Antigravity 대화 없음" : "같은 제목의 Antigravity 대화가 여럿임");
             var (id, title, status) = found[0];
+            return ReadConversation(id, title, status);
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return (null, null, "Windows SQLite 없음");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return (null, null, "Antigravity 기록 읽기 대기");
+        }
+    }
+
+    // A conversation known by its id (Paseo names the agy CLI conversation it runs): its title and status from the
+    // summaries when they list it, else the caller's.
+    internal (string? Id, TokenSnapshot? Snapshot, string? Error) ReadById(string id, string? title, bool running)
+    {
+        try
+        {
+            string? listedTitle = null, status = null;
+            var summaries = System.IO.Path.Combine(_home, "conversation_summaries.db");
+            var handle = File.Exists(summaries) ? OpenCodeSource.Sqlite.Open(summaries) : IntPtr.Zero;
+            if (handle != IntPtr.Zero)
+                try
+                {
+                    OpenCodeSource.Sqlite.Query(handle, "select title, status from conversation_summaries where conversation_id = ?1",
+                        s => OpenCodeSource.Sqlite.Bind(s, 1, id),
+                        s => { listedTitle = OpenCodeSource.Sqlite.Text(s, 0); status = OpenCodeSource.Sqlite.Text(s, 1); });
+                }
+                finally { OpenCodeSource.Sqlite.Close(handle); }
+            return ReadConversation(id, title ?? listedTitle ?? "", status ?? (running ? "CASCADE_RUN_STATUS_RUNNING" : ""));
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return (null, null, "Windows SQLite 없음");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return (null, null, "Antigravity 기록 읽기 대기");
+        }
+    }
+
+    private (string? Id, TokenSnapshot? Snapshot, string? Error) ReadConversation(string id, string title, string status)
+    {
+        try
+        {
             var database = System.IO.Path.Combine(_home, "conversations", id + ".db");
             if (!File.Exists(database)) return (null, null, "Antigravity 대화 기록 파일 없음");
 

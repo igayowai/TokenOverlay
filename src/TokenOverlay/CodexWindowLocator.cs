@@ -768,6 +768,15 @@ internal static class CodexWindowLocator
                 : HostApp.None;
         }
 
+        // Paseo's desktop app (Electron, per-machine install under Program Files\Paseo). Its daemon and agents run as
+        // node and the agents' own CLIs, so the install folder and name are enough.
+        if (executableName.Equals("Paseo.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return executablePath.Contains("\\Paseo\\", StringComparison.OrdinalIgnoreCase)
+                ? HostApp.Paseo
+                : HostApp.None;
+        }
+
         var isKnownExecutableName = executableName.Equals("ChatGPT.exe", StringComparison.OrdinalIgnoreCase)
             || executableName.Equals("Codex.exe", StringComparison.OrdinalIgnoreCase);
         if (!isKnownExecutableName)

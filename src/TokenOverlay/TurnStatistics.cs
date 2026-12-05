@@ -532,7 +532,7 @@ internal static class TurnPresentation
     // line switched off lets the one under it move up. The worker's cache hit line and provider are switched on their own.
     // The rate lines (TPS, 모델, 생성) always show, so the capsule keeps one shape; only the worker's extras can be left out.
     internal static OverlayPresentation ChooseLines(OverlayPresentation p, bool cache = true, bool provider = true) =>
-        p with { WorkerCacheLine = cache ? p.WorkerCacheLine : null, WorkerProvider = provider ? p.WorkerProvider : null };
+        p.ChildRows ? p : p with { WorkerCacheLine = cache ? p.WorkerCacheLine : null, WorkerProvider = provider ? p.WorkerProvider : null };
 
     internal static IReadOnlyList<HistoryRow> HistoryRows(TurnHistory? history) => history is null ? [] : history.Turns
         .Select((turn, index) => new HistoryRow(
@@ -576,7 +576,7 @@ internal static class TurnPresentation
                 ? $"{Count(t.RatedOutput)} ÷ 요청 {t.ModelRequests}건 {OverlayPresentationBuilder.FormatDuration(t.ModelSeconds ?? 0)} · 도구 대기 제외 · 첫 응답 대기 포함"
                 : t?.ModelNote ?? ModelRate.Waiting)
         };
-        if (snapshot?.App is HostApp.Claude or HostApp.Codex or HostApp.OpenCode or HostApp.DeepSeekHarness or HostApp.Antigravity)
+        if (snapshot?.App is HostApp.Claude or HostApp.Codex or HostApp.OpenCode or HostApp.DeepSeekHarness or HostApp.Antigravity or HostApp.Paseo)
         {
             rows.Add(Metric(DisplayField.Thread, "", "생성 (대기 제외)", t?.PureTokensPerSecond is double pureRate ? $"{pureRate:0.00} TPS" : "—"));
             rows.Add(Metric(DisplayField.Thread, "", "", t?.PureTokensPerSecond is double
@@ -592,7 +592,7 @@ internal static class TurnPresentation
             // their wait for the first piece; 생성: generating time only.
             SubLine = status is not null ? null
                 : t?.ModelTokensPerSecond is double shown ? $"모델 {shown:0.00} TPS" : "모델 —",
-            SubLine2 = status is not null || snapshot?.App is not (HostApp.Claude or HostApp.Codex or HostApp.OpenCode or HostApp.DeepSeekHarness or HostApp.Antigravity) ? null
+            SubLine2 = status is not null || snapshot?.App is not (HostApp.Claude or HostApp.Codex or HostApp.OpenCode or HostApp.DeepSeekHarness or HostApp.Antigravity or HostApp.Paseo) ? null
                 : t?.PureTokensPerSecond is double pure ? $"생성 {pure:0.00} TPS" : "생성 —",
             SubLineLeft = status is null ? snapshot?.CacheNote : null,
             SubLineLeftAlert = snapshot?.CacheAlert == true,
@@ -601,11 +601,12 @@ internal static class TurnPresentation
             RingNote = status is null ? snapshot?.RingNote : null,
             RingNoteAlert = status is null && snapshot?.RingNoteAlert == true,
             RingNoteDone = status is null && snapshot?.RingNoteDone == true,
-            WorkerLine = status is null ? snapshot?.DeepSeek?.Line : null,
-            WorkerSubLine = status is null ? snapshot?.DeepSeek?.TtftLine : null,
-            WorkerThirdLine = status is null ? snapshot?.DeepSeek?.PureLine : null,
-            WorkerCacheLine = status is null ? snapshot?.DeepSeek?.CacheLine : null,
-            WorkerProvider = status is null ? snapshot?.DeepSeek?.ProviderLines : null,
+            WorkerLine = status is null ? snapshot?.DeepSeek?.Line ?? snapshot?.Children?.Line : null,
+            WorkerSubLine = status is null ? snapshot?.DeepSeek is { } w ? w.TtftLine : snapshot?.Children?.First : null,
+            WorkerThirdLine = status is null ? snapshot?.DeepSeek is { } w3 ? w3.PureLine : snapshot?.Children?.Second : null,
+            WorkerCacheLine = status is null ? snapshot?.DeepSeek is { } wc ? wc.CacheLine : snapshot?.Children?.Third : null,
+            WorkerProvider = status is null ? snapshot?.DeepSeek is { } wp ? wp.ProviderLines : snapshot?.Children?.Models : null,
+            ChildRows = snapshot?.DeepSeek is null && snapshot?.Children is not null,
             CompactMiddle = Metric(DisplayField.Thread, "", "소요 시간", t?.Seconds is double elapsed ? OverlayPresentationBuilder.FormatDuration(elapsed) : "—"),
             App = snapshot?.App ?? HostApp.None,
             History = HistoryRows(snapshot?.History),

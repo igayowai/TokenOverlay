@@ -121,6 +121,7 @@ internal sealed partial class OverlayContext : ApplicationContext
         _weekly.Start();
         _routeMonitor = new VisibleThreadRouteMonitor(sessionRoot);
         _monitor = new TokenLogMonitor(sessionRoot);
+        StartPaseo(sessionRoot);
         _titles = new ThreadTitleReader(sessionRoot);
         // The CPU line names Codex's work by its thread (2026-11-15); a reader of its own, for the line's timer thread.
         _cpuTop.CodexTitleOf = new ThreadTitleReader(sessionRoot).Read;
@@ -132,6 +133,8 @@ internal sealed partial class OverlayContext : ApplicationContext
         _anthropicCredits.Start();
         _antigravityCompactor.Enabled = _settings.AntigravityCompactEnabled;
         _antigravityCompactor.Start();
+        _paseoCompactor = new PaseoCompactor(sessionRoot) { Enabled = _settings.PaseoCompactEnabled };
+        _paseoCompactor.Start();
         DriveShare.DeviceAdded += OnDeviceAdded;
         _cacheWatch.Enabled = _settings.CacheWarningEnabled;
         _cacheWatch.Warned += OnCacheWarned;
@@ -215,6 +218,7 @@ internal sealed partial class OverlayContext : ApplicationContext
         }
 
         RequestBackgroundPoll();
+        UpdateDockPills();
 
         // Pinned list or a capture tool in front: freeze what is shown, contents included, so the capture gets it.
         if (_form.Visible && !_manuallyHidden && (HistoryPinned || ScreenCaptureTools.IsForeground()))
@@ -268,8 +272,7 @@ internal sealed partial class OverlayContext : ApplicationContext
             _presentation = WithFreeTokens(_presentation);
             _form.SetPresentation(_presentation);
         }
-        var snapshot = _pendingRouteStatus.IsConnected && _pendingSnapshot?.ThreadId == _pendingRouteStatus.ThreadId
-            ? _pendingSnapshot : null;
+        var snapshot = ShownFor(_pendingRouteStatus, _pendingSnapshot);
         if (snapshot is not null && snapshot != _lastSnapshot)
         {
             _lastSnapshot = snapshot;
@@ -324,6 +327,10 @@ internal sealed partial class OverlayContext : ApplicationContext
         UpdatePaneForms(target);
         UpdateManualMenuState();
     }
+
+    // The snapshot the capsule may show: only one for the chat the route names; another chat's waits.
+    internal static TokenSnapshot? ShownFor(ActiveThreadRouteStatus route, TokenSnapshot? snapshot) =>
+        route.IsConnected && snapshot?.ThreadId == route.ThreadId ? snapshot : null;
 
     private CodexWindowTarget InFocusedPane(CodexWindowTarget target) =>
         target.App == HostApp.Claude && _pendingPanes.FirstOrDefault(p => p.Focused) is { } pane
@@ -478,31 +485,15 @@ internal sealed partial class OverlayContext : ApplicationContext
                         Panes: (IReadOnlyList<ClaudePane>)Array.Empty<ClaudePane>());
                 }
 
+                // Paseo: the agent in front read by its provider's own reader, with its sub-agents' tokens (PaseoSessions.cs).
+                if (foreground?.App == HostApp.Paseo) return PollPaseo(foreground);
+
                 var routeStatus = _routeMonitor.Poll();
                 var known = routeStatus.IsConnected && routeStatus.ActiveWindowCount == 1
                     && !string.IsNullOrWhiteSpace(routeStatus.ThreadId);
                 _monitor.PreferredThreadId = known ? routeStatus.ThreadId : null;
                 var snapshot = known ? _monitor.Poll() : null;
-                if (snapshot is not null)
-                {
-                    var turnReader = TurnReaderFor(snapshot.LogPath);
-                    var turn = turnReader.Read(snapshot.LogPath);
-                    CodexCacheLog.Append(turnReader.TakeRequests());
-                    if (turn is { Seconds: not null })
-                        turn = turn.With(_telemetry.CodexTurn(turn.TurnId, turnReader.DisplayedResponses));
-                    var history = new TurnHistory(turnReader.Recent(TurnHistory.Size)
-                        .Select(recent => recent.Turn.Seconds is null
-                            ? recent.Turn
-                            : recent.Turn.With(_telemetry.CodexTurn(recent.Turn.TurnId, recent.Responses))).ToArray());
-                    snapshot = snapshot with { Turn = turn, ThreadTitle = _titles.Read(snapshot.ThreadId), History = history,
-                        HistoryFooter = CacheStatus.JoinLines(CacheStatus.Line(turnReader.Cache, DateTimeOffset.UtcNow), _codexWeekly.Footer),
-                        CacheNote = CacheStatus.CapsuleNote(turnReader.Cache, DateTimeOffset.UtcNow),
-                        CacheAlert = CacheStatus.CapsuleAlert(turnReader.Cache, DateTimeOffset.UtcNow),
-                        CacheBar = CacheStatus.CapsuleBar(turnReader.Cache, DateTimeOffset.UtcNow),
-                        ContextFill = ContextUsage.CodexFill(snapshot), RingNote = ContextUsage.Note(turn?.Model, snapshot.ContextWindowTokens) };
-                    var now = DateTimeOffset.UtcNow;
-                    snapshot = CodexCompactHint.Apply(snapshot, turnReader.LiveSubAgents(now), now);
-                }
+                if (snapshot is not null) snapshot = CodexDetails(snapshot);
                 return (
                     Snapshot: snapshot,
                     Version: _monitor.ActiveSessionVersion,
@@ -647,6 +638,8 @@ internal sealed partial class OverlayContext : ApplicationContext
     private readonly OpenCodeGoMonitor _openCodeGo = new();
     // Antigravity chats compacted through its own server before Gemini's cache goes cold (AntigravityCompactor.cs).
     private readonly AntigravityCompactor _antigravityCompactor = new();
+    // Paseo's agents compacted the same way through Paseo's own CLI (PaseoCompactor.cs, 2026-12-05).
+    private PaseoCompactor? _paseoCompactor;
     // The second Go account, shown above the first (user, 2026-11-14).
     private readonly OpenCodeGoMonitor _openCodeGo2 = new(KeyFile.InAppData("opencode-go-key-2.dpapi"), "OpenCode Go 2", "opencode-go-2");
     // The third, above the second (user, 2026-11-15: "오픈코드 계정 3도 만듦 ... 오픈코드2 위에 붙여줘").
@@ -889,6 +882,7 @@ internal sealed partial class OverlayContext : ApplicationContext
     private void ApplyTheme(OverlayThemePalette palette)
     {
         _form.ApplyTheme(palette);
+        _dockPalette = palette;
         foreach (var form in _paneForms) form.ApplyTheme(palette);
         _targetHighlight.ApplyTheme(palette);
     }
@@ -947,6 +941,8 @@ internal sealed partial class OverlayContext : ApplicationContext
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
             _monitor.Dispose();
+            _paseoCodex?.Dispose();
+            _paseoCodexArchived?.Dispose();
             _telemetryReceiver.Dispose();
             _weekly.Dispose();
             _codexWeekly.Dispose();
@@ -955,6 +951,8 @@ internal sealed partial class OverlayContext : ApplicationContext
             _openCodeGo3.Dispose();
             _anthropicCredits.Dispose();
             _antigravityCompactor.Dispose();
+            _paseoCompactor?.Dispose();
+            _dockPills?.Dispose();
             _updateTimer.Dispose();
             _cpu.Dispose();
             _gpu.Dispose();

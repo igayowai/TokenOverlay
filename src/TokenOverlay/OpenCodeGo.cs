@@ -38,6 +38,10 @@ internal sealed class OpenCodeGoMonitor : IDisposable
 
     public FreeTokenTable? Table => _table;
 
+    // The monthly window as last read (kept through a failed refresh, like the table), for the dock pills (user,
+    // 2026-12-05: "오픈코드는 월간으로 해야할듯" — the pill showed the weekly window before).
+    internal Window? Month => Volatile.Read(ref _last)?.FirstOrDefault(w => w.Name == "월간");
+
     public void Start() => _timer ??= new System.Threading.Timer(_ => Refresh(), null, TimeSpan.FromSeconds(4), Every);
 
     internal sealed record Window(string Name, int Percent, bool Reached, DateTimeOffset? ResetsAt);
