@@ -607,6 +607,10 @@ internal static class TurnPresentation
             WorkerCacheLine = status is null ? snapshot?.DeepSeek is { } wc ? wc.CacheLine : snapshot?.Children?.Third : null,
             WorkerProvider = status is null ? snapshot?.DeepSeek is { } wp ? wp.ProviderLines : snapshot?.Children?.Models : null,
             ChildRows = snapshot?.DeepSeek is null && snapshot?.Children is not null,
+            TotalLine = status is null && snapshot?.DeepSeek is null ? snapshot?.Children?.Total?.Line : null,
+            TotalModels = status is null && snapshot?.DeepSeek is null ? snapshot?.Children?.Total?.Models : null,
+            TotalRates = status is null && snapshot?.DeepSeek is null && snapshot?.Children?.Total is { } family
+                ? string.Join('\n', new[] { family.First, family.Second, family.Third }.Where(r => r is not null)) : null,
             CompactMiddle = Metric(DisplayField.Thread, "", "소요 시간", t?.Seconds is double elapsed ? OverlayPresentationBuilder.FormatDuration(elapsed) : "—"),
             App = snapshot?.App ?? HostApp.None,
             History = HistoryRows(snapshot?.History),

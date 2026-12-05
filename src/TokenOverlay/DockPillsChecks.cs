@@ -65,6 +65,32 @@ internal static class DockPillsChecks
             pills[2].Elapsed is > 0.285 and < 0.286 && pills[3].Elapsed is > 0.142 and < 0.143
             && goMonthDays is >= 28 and <= 31 && pills[4].Elapsed is { } goElapsed && Math.Abs(goElapsed - goGone) < 1e-9,
             string.Join(",", pills.Select(p => p.Elapsed?.ToString("0.000") ?? "-")));
+        // Codex's mark in one colour for the theme (2026-12-05): the dark knot inked, its light rim dropped.
+        using (var knot = new Bitmap(3, 1))
+        {
+            knot.SetPixel(0, 0, Color.FromArgb(255, 40, 42, 48));
+            knot.SetPixel(1, 0, Color.FromArgb(120, 250, 250, 250));
+            knot.SetPixel(2, 0, Color.FromArgb(128, 30, 30, 30));
+            using var white = DockLogos.Monochrome(knot, Color.White);
+            using var black = DockLogos.Monochrome(knot, Color.Black);
+            Check("logo: Codex's knot white on dark, black on light, the rim dropped, edges keep their alpha",
+                white.GetPixel(0, 0) == Color.FromArgb(255, 255, 255, 255) && white.GetPixel(1, 0).A == 0 && white.GetPixel(2, 0) == Color.FromArgb(128, 255, 255, 255)
+                && black.GetPixel(0, 0) == Color.FromArgb(255, 0, 0, 0) && black.GetPixel(1, 0).A == 0,
+                $"{white.GetPixel(0, 0)} {white.GetPixel(1, 0)} {white.GetPixel(2, 0)}");
+        }
+
+        // Each service switched on its own (2026-12-05): its pills leave, the others keep their order; the switches persist.
+        var someOff = OverlaySettings.CreateDefault();
+        someOff.SetDockPillShown(HostApp.Codex, false);
+        someOff.SetDockPillShown(HostApp.Antigravity, false);
+        var onlyOn = DockPillsMath.Shown(pills, someOff.DockPillShown);
+        Check("switches: a service off takes all its pills, the rest stay in order",
+            string.Join(",", onlyOn.Select(p => p.App + p.Tag)) == "Claude,OpenCode", string.Join(",", onlyOn.Select(p => p.App + p.Tag)));
+        var reread = OverlaySettings.ParseJson(someOff.Serialize()).Settings;
+        Check("switches: saved and read back, all on by default",
+            !reread.DockPillsCodex && !reread.DockPillsAntigravity && reread.DockPillsClaude && reread.DockPillsOpenCode
+            && OverlaySettings.ParseJson("""{"SettingsVersion":1}""").Settings is { DockPillsAntigravity: true, DockPillsCodex: true, DockPillsClaude: true, DockPillsOpenCode: true }
+            && DockPillsMath.Shown(pills, _ => false).Length == 0);
         var running = DockPillsMath.Build((new LimitWindow(0.5, now.AddHours(2)), new LimitWindow(0.5, now.AddDays(3))), null, null, null, now);
         Check("build: the five-hour pill has no time bar, the weekly one has", running[0].Elapsed is null && running[0].Used == 0.5 && running[1].Elapsed is > 0.57 and < 0.58);
         var over = DockPillsMath.Build(null, codex with { ResetMs = nowMs - 1 }, null, go with { ResetsAt = now.AddMinutes(-1) }, now);
@@ -221,6 +247,43 @@ internal static class DockPillsChecks
         };
     }
 
+    // --dock-pills-draft <folder>: sample numbers only (nothing read or asked), all services on above, then Codex and
+    // Claude switched off below, at 240 dpi in both themes (the per-service switches' draft, 2026-12-05).
+    public static object Draft(string folder)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var nowMs = now.ToUnixTimeMilliseconds();
+        const long day = 86_400_000;
+        var all = DockPillsMath.Build((new LimitWindow(0.7, now.AddHours(2)), new LimitWindow(0.48, now.AddDays(4))),
+            new CodexWeek(nowMs - 2 * day, nowMs + 5 * day, 36, 0), new WeeklyWindow(nowMs - day, null, 29, 0, 0),
+            new OpenCodeGoMonitor.Window("월간", 96, false, now.AddDays(9)), now);
+        var some = DockPillsMath.Shown(all, app => app is not (HostApp.Codex or HostApp.Claude));
+        Directory.CreateDirectory(folder);
+        const int dockHeight = 95, margin = 30, split = 15;
+        foreach (var (theme, bandColor, name) in new[]
+        {
+            (OverlayThemeKind.Dark, Color.FromArgb(32, 33, 36), "dark"),
+            (OverlayThemeKind.Light, Color.FromArgb(238, 238, 240), "light")
+        })
+        {
+            var palette = OverlayThemePalette.For(theme);
+            using var top = DockPillsMath.Render(all, 240, palette, (app, size) => DockLogos.Get(app, size, theme == OverlayThemeKind.Dark));
+            using var bottom = DockPillsMath.Render(some, 240, palette, (app, size) => DockLogos.Get(app, size, theme == OverlayThemeKind.Dark));
+            using var picture = new Bitmap(top.Width + 2 * margin, dockHeight * 2 + split);
+            using (var g = Graphics.FromImage(picture))
+            {
+                g.Clear(Color.FromArgb(120, 120, 124));
+                using var band = new SolidBrush(bandColor);
+                g.FillRectangle(band, 0, 0, picture.Width, dockHeight);
+                g.FillRectangle(band, 0, dockHeight + split, picture.Width, dockHeight);
+                g.DrawImageUnscaled(top, margin, (dockHeight - top.Height) / 2);
+                g.DrawImageUnscaled(bottom, margin, dockHeight + split + (dockHeight - bottom.Height) / 2);
+            }
+            picture.Save(Path.Combine(folder, $"dock-pills-switch-{name}.png"), System.Drawing.Imaging.ImageFormat.Png);
+        }
+        return new { all = all.Length, some = some.Length };
+    }
+
     // Both themes show the probe readings above and sample states below, on dock-coloured bands.
     private static void Draw(LimitPill[] pills, uint dpi, int dockHeight, string folder)
     {
@@ -240,8 +303,8 @@ internal static class DockPillsChecks
         })
         {
             var palette = OverlayThemePalette.For(theme);
-            using var now = DockPillsMath.Render(pills, dpi, palette, DockLogos.Get);
-            using var sample = DockPillsMath.Render(levels, dpi, palette, DockLogos.Get);
+            using var now = DockPillsMath.Render(pills, dpi, palette, (app, size) => DockLogos.Get(app, size, theme == OverlayThemeKind.Dark));
+            using var sample = DockPillsMath.Render(levels, dpi, palette, (app, size) => DockLogos.Get(app, size, theme == OverlayThemeKind.Dark));
             using var picture = new Bitmap(Math.Max(now.Width, sample.Width) + 2 * margin, dockHeight * 2 + split);
             using (var g = Graphics.FromImage(picture))
             {

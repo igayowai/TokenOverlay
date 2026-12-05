@@ -8,14 +8,22 @@ namespace TokenOverlay;
 // capsule shows the agent in front with its provider's own reader, and one block for the agents it started (user's pick,
 // 2026-12-03: "앞 에이전트 + 하위 합계"; when the window names no agent, the one that moved last). Only ids, providers,
 // models, times and statuses are read from the records; a title is only compared with the window's.
+// AgentMade: another agent created it ("paseo.parent-server-id"); with no ParentId, Paseo has since detached it from its
+// creator (the label of the creator's id is dropped, the server's kept), so it shows as a top agent of its own.
 internal sealed record PaseoAgent(string Id, string Provider, string? Model, string? NativeId, string? ParentId, string Status,
-    DateTimeOffset Activity, string Title)
+    DateTimeOffset Activity, string Title, bool AgentMade = false)
 {
     public bool Running => Status == "running";
+    public bool Detached => AgentMade && ParentId is null;
 }
 
-// The block under the capsule's own lines: "하위 에이전트 4개 365만 토큰", then per model its agents and tokens.
-internal sealed record PaseoChildren(string Line, string Models, string? First, string? Second, string? Third);
+// The block under the capsule's own lines: "하위 에이전트 4개 365만 토큰", then per model its agents and tokens. Total: the
+// same for everything a top agent set going, itself, the agents it created and later detached and theirs included
+// (user, 2026-12-05: on the top master, the sub-sessions' values all summed in one more block at the bottom).
+internal sealed record PaseoChildren(string Line, string Models, string? First, string? Second, string? Third)
+{
+    public PaseoChildren? Total { get; init; }
+}
 
 internal static class PaseoAgents
 {
@@ -35,14 +43,12 @@ internal static class PaseoAgents
             var native = Text(root, "persistence", "metadata", "pluginProviderPersistence", "data", "sessionId")
                 ?? Text(root, "persistence", "sessionId") ?? Text(root, "runtimeInfo", "sessionId");
             var model = Text(root, "runtimeInfo", "model") ?? Text(root, "config", "model");
-            string? parent = null;
-            if (root.TryGetProperty("labels", out var labels) && labels.ValueKind == JsonValueKind.Object
-                && labels.TryGetProperty("paseo.parent-agent-id", out var p) && p.ValueKind == JsonValueKind.String)
-                parent = p.GetString();
+            var parent = Text(root, "labels", "paseo.parent-agent-id");
+            var made = Text(root, "labels", "paseo.parent-server-id") is { Length: > 0 };
             var at = Text(root, "lastActivityAt") ?? Text(root, "updatedAt") ?? Text(root, "createdAt");
-            return new PaseoAgent(id, provider, model, native, string.IsNullOrEmpty(parent) ? null : parent,
+            return new PaseoAgent(id, provider, model, native, string.IsNullOrWhiteSpace(parent) ? null : parent.Trim(),
                 Text(root, "lastStatus") ?? "", DateTimeOffset.TryParse(at, out var when) ? when : DateTimeOffset.MinValue,
-                Text(root, "title") ?? "");
+                Text(root, "title") ?? "", made);
         }
         catch (JsonException) { return null; }
     }
@@ -77,6 +83,25 @@ internal static class PaseoAgents
         return found;
     }
 
+    // Everything a top agent set going, in any depth: its sub-agents and theirs, and the agents it created that Paseo
+    // later detached (seen 2026-12-05: a master created two leads with paseo.create_agent; both then showed as top agents
+    // with their own workers), with theirs. Null creator: not known (the record of its creation not found).
+    internal static List<PaseoAgent> Family(IReadOnlyList<PaseoAgent> agents, string id, Func<PaseoAgent, string?> creator)
+    {
+        var found = new List<PaseoAgent>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { id };
+        var queue = new Queue<string>([id]);
+        var detached = agents.Where(a => a.Detached).ToArray();
+        while (queue.TryDequeue(out var parent))
+            foreach (var child in agents.Where(a => a.ParentId == parent)
+                         .Concat(detached.Where(a => creator(a) == parent)).Where(a => seen.Add(a.Id)))
+            {
+                found.Add(child);
+                queue.Enqueue(child.Id);
+            }
+        return found;
+    }
+
     // The route names the chat the snapshot is for, its provider's session id: the capsule shows a snapshot only for the
     // chat its route names (OverlayContext.ShownFor). Naming the Paseo agent instead kept every Paseo capsule on
     // "채팅 … 집계 대기…" (user, 2026-12-05: "파세오에서는 왜 제대로 안되는것같냐", answer "집계 대기").
@@ -94,12 +119,12 @@ internal static class PaseoAgents
 
     // The block for the agents under the shown one: their count and tokens, then up to three models, most tokens first
     // (a fourth and more as "그 외 n종"). Null when there are none.
-    internal static PaseoChildren? Children(IReadOnlyList<(PaseoAgent Agent, long? Tokens)> children)
+    internal static PaseoChildren? Children(IReadOnlyList<(PaseoAgent Agent, long? Tokens)> children, string head = "하위 에이전트")
     {
         if (children.Count == 0) return null;
         var known = children.Where(c => c.Tokens is not null).ToArray();
         var total = known.Sum(c => c.Tokens!.Value);
-        var line = $"하위 에이전트 {children.Count}개 " + (known.Length == 0 ? "— 토큰" : OverlayPresentationBuilder.FormatTokenCount(total) + " 토큰");
+        var line = $"{head} {children.Count}개 " + (known.Length == 0 ? "— 토큰" : OverlayPresentationBuilder.FormatTokenCount(total) + " 토큰");
         var models = children.GroupBy(c => ModelName(c.Agent))
             .Select(g => (Name: g.Key, Count: g.Count(), Tokens: g.Sum(c => c.Tokens ?? 0), Known: g.Any(c => c.Tokens is not null)))
             .OrderByDescending(g => g.Tokens).ThenBy(g => g.Name, StringComparer.Ordinal).ToList();
@@ -125,6 +150,8 @@ internal sealed class PaseoSource
     private static readonly TimeSpan RunningRecount = TimeSpan.FromSeconds(5);
 
     private readonly string _agents;
+    private readonly string _database;
+    private readonly Dictionary<string, (string? Creator, DateTime At)> _creators = new(StringComparer.Ordinal);
     private readonly string _codexSessions;
     private readonly string _antigravityHome;
     private readonly Dictionary<string, (long Length, DateTime At, PaseoAgent? Agent)> _records = new(StringComparer.OrdinalIgnoreCase);
@@ -140,6 +167,7 @@ internal sealed class PaseoSource
     {
         var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _agents = Path.Combine(home ?? Path.Combine(user, ".paseo"), "agents");
+        _database = Path.Combine(home ?? Path.Combine(user, ".paseo"), "paseo.db");
         _codexSessions = codexSessions ?? SessionPathResolver.Resolve();
         _antigravityHome = antigravityHome ?? DefaultAntigravityHome;
     }
@@ -192,8 +220,76 @@ internal sealed class PaseoSource
             var now = DateTime.UtcNow;
             children = PaseoAgents.Children(PaseoAgents.Descendants(agents, front.Id)
                 .Select(c => (c, Tokens(c, now, openCodeTokens))).ToArray());
+            // On a top agent that created agents Paseo later detached: one more block, the whole of what it set going
+            // with its own spend. Not when the family is just its sub-agents (the block above already says that).
+            if (front.ParentId is null && !front.Detached && agents.Any(a => a.Detached && Creator(a) == front.Id))
+            {
+                var family = PaseoAgents.Family(agents, front.Id, Creator);
+                var total = PaseoAgents.Children([(front, Tokens(front, now, openCodeTokens)),
+                    .. family.Select(c => (c, Tokens(c, now, openCodeTokens)))], "총합 에이전트");
+                children = children is null ? total : children with { Total = total };
+            }
         }
         return (front, matched, children, SessionVersionBase - _version, RouteVersionBase + _version);
+    }
+
+    // Who created a detached agent: the agent whose paseo.create_agent call answered with its id, in Paseo's own timeline
+    // (paseo.db). Only the call's name and the id in its answer are looked at. Found once for good; not found, looked for
+    // again at most once a minute (the call's row may land after the agent's record).
+    internal string? Creator(PaseoAgent agent)
+    {
+        if (!agent.Detached) return null;
+        var now = DateTime.UtcNow;
+        if (_creators.TryGetValue(agent.Id, out var known) && (known.Creator is not null || now - known.At < CreatorRetry))
+            return known.Creator;
+        string? creator = null;
+        try { creator = FindCreator(_database, agent.Id); }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+        _creators[agent.Id] = (creator, now);
+        return creator;
+    }
+
+    private static readonly TimeSpan CreatorRetry = TimeSpan.FromMinutes(1);
+
+    internal static string? FindCreator(string database, string id)
+    {
+        if (!File.Exists(database)) return null;
+        var handle = OpenCodeSource.Sqlite.Open(database);
+        if (handle == IntPtr.Zero) return null;
+        string? found = null;
+        try
+        {
+            OpenCodeSource.Sqlite.Query(handle,
+                "select s.agent_id, r.row from timeline_rows r join timeline_scopes s on s.id = r.scope_id "
+                + "where r.item_type = 'tool_call' and instr(r.row, 'create_agent') > 0 and instr(r.row, ?1) > 0 and s.agent_id <> ?1 "
+                + "order by r.span_start",
+                s => OpenCodeSource.Sqlite.Bind(s, 1, id),
+                s =>
+                {
+                    if (found is null && OpenCodeSource.Sqlite.Text(s, 0) is { Length: > 0 } caller
+                        && OpenCodeSource.Sqlite.Text(s, 1) is { } row && CreatedIn(row, id))
+                        found = caller;
+                });
+        }
+        finally { OpenCodeSource.Sqlite.Close(handle); }
+        return found;
+    }
+
+    // A timeline row of a paseo.create_agent call whose answer names this id as the agent it made.
+    internal static bool CreatedIn(string row, string id)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(row);
+            if (!document.RootElement.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object
+                || !item.TryGetProperty("name", out var name) || name.GetString() != "paseo.create_agent"
+                || !item.TryGetProperty("detail", out var detail) || detail.ValueKind != JsonValueKind.Object
+                || !detail.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.String)
+                return false;
+            return System.Text.RegularExpressions.Regex.IsMatch(output.GetString()!,
+                "\"agentId\"\\s*:\\s*\"" + System.Text.RegularExpressions.Regex.Escape(id) + "\"");
+        }
+        catch (JsonException) { return false; }
     }
 
     private long? Tokens(PaseoAgent agent, DateTime now, Func<PaseoAgent, long?>? openCodeTokens)

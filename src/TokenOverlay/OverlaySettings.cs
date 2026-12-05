@@ -103,6 +103,10 @@ internal sealed class OverlaySettings
         public bool? AntigravityCompactEnabled { get; set; }
         public bool? PaseoCompactEnabled { get; set; }
         public bool? DockPillsEnabled { get; set; }
+        public bool? DockPillsAntigravity { get; set; }
+        public bool? DockPillsCodex { get; set; }
+        public bool? DockPillsClaude { get; set; }
+        public bool? DockPillsOpenCode { get; set; }
         public int? Theme { get; set; }
         public int? VisibleFields { get; set; }
         public int? CollapsedPrimaryField { get; set; }
@@ -148,6 +152,32 @@ internal sealed class OverlaySettings
 
     // Limit pills over the PowerToys dock's empty left part (2026-12-04).
     public bool DockPillsEnabled { get; set; } = true;
+    // Each service's pills on their own (user, 2026-12-05: "프로바이더별로 켰다 껐다 바로바로"); all on unless switched off.
+    public bool DockPillsAntigravity { get; set; } = true;
+    public bool DockPillsCodex { get; set; } = true;
+    public bool DockPillsClaude { get; set; } = true;
+    public bool DockPillsOpenCode { get; set; } = true;
+
+    // Whether a service's pills are shown (the switch above for its app; others always).
+    public bool DockPillShown(HostApp app) => app switch
+    {
+        HostApp.Antigravity => DockPillsAntigravity,
+        HostApp.Codex => DockPillsCodex,
+        HostApp.Claude => DockPillsClaude,
+        HostApp.OpenCode => DockPillsOpenCode,
+        _ => true
+    };
+
+    public void SetDockPillShown(HostApp app, bool shown)
+    {
+        switch (app)
+        {
+            case HostApp.Antigravity: DockPillsAntigravity = shown; break;
+            case HostApp.Codex: DockPillsCodex = shown; break;
+            case HostApp.Claude: DockPillsClaude = shown; break;
+            case HostApp.OpenCode: DockPillsOpenCode = shown; break;
+        }
+    }
     // Light or dark: as Windows' app mode (the default), or fixed.
     public ThemePreference Theme { get; set; }
     public DisplayField VisibleFields { get; set; }
@@ -247,6 +277,10 @@ internal sealed class OverlaySettings
             settings.AntigravityCompactEnabled = persisted.AntigravityCompactEnabled ?? true;
             settings.PaseoCompactEnabled = persisted.PaseoCompactEnabled ?? true;
             settings.DockPillsEnabled = persisted.DockPillsEnabled ?? true;
+            settings.DockPillsAntigravity = persisted.DockPillsAntigravity ?? true;
+            settings.DockPillsCodex = persisted.DockPillsCodex ?? true;
+            settings.DockPillsClaude = persisted.DockPillsClaude ?? true;
+            settings.DockPillsOpenCode = persisted.DockPillsOpenCode ?? true;
             settings.Theme = persisted.Theme is int theme && Enum.IsDefined((ThemePreference)theme) ? (ThemePreference)theme : ThemePreference.Auto;
             settings.VisibleFields = DisplayFieldRules.SanitizeVisible(
                 (DisplayField)(persisted.VisibleFields ?? (int)DefaultVisibleFields));
@@ -289,6 +323,10 @@ internal sealed class OverlaySettings
             AntigravityCompactEnabled = AntigravityCompactEnabled,
             PaseoCompactEnabled = PaseoCompactEnabled,
             DockPillsEnabled = DockPillsEnabled,
+            DockPillsAntigravity = DockPillsAntigravity,
+            DockPillsCodex = DockPillsCodex,
+            DockPillsClaude = DockPillsClaude,
+            DockPillsOpenCode = DockPillsOpenCode,
             Theme = (int)Theme,
             VisibleFields = (int)DisplayFieldRules.SanitizeVisible(VisibleFields),
             CollapsedPrimaryField = (int)CollapsedPrimaryField,

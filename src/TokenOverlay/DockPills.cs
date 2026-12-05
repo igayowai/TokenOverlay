@@ -69,6 +69,9 @@ internal static class DockPillsMath
         ];
     }
 
+    // The pills of the services switched on, in their order (user, 2026-12-05: "프로바이더별로 켰다 껐다 바로바로").
+    internal static LimitPill[] Shown(IEnumerable<LimitPill> pills, Func<HostApp, bool> shown) => pills.Where(p => shown(p.App)).ToArray();
+
     // What changes the picture: the numbers, colours, the time bar (to the percent) and which pills have their logo.
     internal static string Key(IEnumerable<LimitPill> pills, Func<HostApp, bool> hasLogo) =>
         string.Join("|", pills.Select(p => $"{p.App}{p.Tag}{Value(p.Used)}{(p.Used is { } u ? Level(u) : null)}"
@@ -421,6 +424,37 @@ internal static class DockLogos
 {
     private static readonly Dictionary<(HostApp App, int Size), Bitmap?> Icons = new();
     private static readonly Dictionary<HostApp, DateTime> Missed = new();
+
+    private static readonly Dictionary<(HostApp App, int Size, bool Dark), Bitmap?> Inked = new();
+
+    // The logo for the theme: OpenAI's mark comes in black and white only (its brand guide, "Logo Color": White, Black),
+    // and the app's own icon is a dark grey knot with a faint white rim that vanished on the dark dock (user, 2026-12-05:
+    // "GPT로고 블랙테마에서 안보이는데 … 시인성 좋게"). So Codex's mark is drawn white on dark and black on light; the
+    // others keep their own colours.
+    public static Bitmap? Get(HostApp app, int size, bool dark)
+    {
+        if (app != HostApp.Codex) return Get(app, size);
+        if (Inked.TryGetValue((app, size, dark), out var known) && known is not null) return known;
+        if (Get(app, size) is not { } icon) return null;
+        return Inked[(app, size, dark)] = Monochrome(icon, dark ? Color.White : Color.Black);
+    }
+
+    // A one-colour mark from an icon: its dark strokes in the ink, keeping their edges' alpha; light parts (a rim, a
+    // highlight) dropped.
+    internal static Bitmap Monochrome(Bitmap icon, Color ink)
+    {
+        var result = new Bitmap(icon.Width, icon.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        for (var y = 0; y < icon.Height; y++)
+            for (var x = 0; x < icon.Width; x++)
+            {
+                var c = icon.GetPixel(x, y);
+                var light = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255;
+                var keep = Math.Clamp((0.75 - light) / 0.25, 0, 1);
+                var alpha = (int)Math.Round(c.A * keep);
+                result.SetPixel(x, y, alpha == 0 ? Color.Transparent : Color.FromArgb(alpha, ink));
+            }
+        return result;
+    }
 
     public static Bitmap? Get(HostApp app, int size)
     {
