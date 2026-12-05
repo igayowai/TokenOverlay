@@ -17,16 +17,24 @@
 </p>
 
 <p align="center">
-  <img src="assets/features.svg" alt="한 턴 통계 · 주간 한도 · 내 기기 합치기 · 자동 업데이트" width="100%">
+  <img src="assets/apps.png" alt="Codex · Antigravity · OpenCode · DeepSeek Harness 위에 뜬 캡슐, Codex는 CPU·램·GPU 막대와 CPU 줄까지" width="100%">
+</p>
+
+<p align="center">
+  <img src="assets/paseo-dock.png" alt="Paseo 캡슐의 하위 에이전트·총합 칸과 PowerToys 도크의 한도 알약" width="100%">
+</p>
+
+<p align="center">
+  <img src="assets/features.svg" alt="한 턴 통계 · 주간 한도 · 앱 6개 · 도크 한도 알약 · 자동 압축 · CPU·램·GPU · 내 기기 합치기 · 자동 업데이트" width="100%">
 </p>
 
 ## 설치
 
 1. 위의 **초록 다운로드 버튼**을 누름
 2. 받은 `TokenOverlay-win-Setup.exe`를 실행함
-3. 끝. Codex나 Claude 앱을 켜면 창 위에 캡슐이 붙음
+3. 끝. 아래 앱 중 하나를 켜면 창 위에 캡슐이 붙음
 
-OpenCode·DeepSeek Harness·Antigravity 데스크톱 앱 위에도 캡슐이 뜸. 셋 다 턴마다 속도·모델 이름·컨텍스트까지 채워짐.
+Codex · Claude · Antigravity · OpenCode · DeepSeek Harness · Paseo 데스크톱 앱 위에 뜸. 모두 턴마다 속도·모델 이름·컨텍스트까지 채워짐. 캡슐 자리는 메뉴의 **배치** 에서 앱마다 따로 고름.
 
 > [!TIP]
 > **실행할 때 경고가 뜨면?** 개인이 만든 프로그램이라 처음 한 번 뜨는 정상 경고임.
@@ -43,6 +51,9 @@ OpenCode·DeepSeek Harness·Antigravity 데스크톱 앱 위에도 캡슐이 뜸
 - 캡슐 아래 줄: **모델** = 도구 실행 시간을 뺀 속도, **생성** = 첫 토큰 대기까지 뺀 속도. Codex의 빠른 모드 턴은 속도 앞에 ⚡, Ultrafast 턴은 ⚡⚡ 가 붙음.
 - Codex 채팅이 30만 토큰을 넘고 답이 끝난 뒤 2분 동안 조용하면 원 옆에 주황색 **압축 좋음** 이 뜸. 그때 Codex에서 압축해 두면 다음 질문부터 사용량이 덜 나감.
 - 설정 → **CPU·램·GPU 표시** 를 켜면 캡슐 왼쪽 위에 막대 세 개가 생김: 파랑 CPU·보라 램은 사용률(%), 초록은 NVIDIA 그래픽카드의 팬 속도(아래 숫자는 온도). 맨 위 얇은 줄에는 CPU를 가장 많이 쓰는 프로그램 묶음 두 개가 그 프로그램을 띄운 앱의 아이콘과 함께 뜸. 기본은 꺼짐.
+- **Paseo**: 앞에 띄운 에이전트의 숫자가 그 에이전트를 돌리는 모델(Codex·Claude·OpenCode·Antigravity) 기준으로 나오고, 아래에 하위 에이전트 수와 모델별 토큰 합계가 붙음. 마스터 에이전트가 다른 총괄 에이전트를 띄웠으면 맨 아래에 **총합 에이전트** 칸이 하나 더 생겨, 마스터·하위·총괄·총괄의 워커까지 모두 합쳐 보여 줌.
+- **자동 압축**: Antigravity 채팅과 Paseo 에이전트(Codex·Antigravity·OpenCode)가 30만 토큰 넘게 쌓인 채 답이 끝나고 10분쯤 조용하면, 캐시가 식기 전에 오버레이가 압축함. 20분 넘게 쉰 대화와 도는 턴은 건드리지 않음. Antigravity는 압축된 뒤 원 옆에 초록색 **압축됨** 이 뜸. 설정 → **Antigravity 자동 압축** · **Paseo 자동 압축** 으로 끔.
+- **도크 한도 알약**: PowerToys 도크(화면 아래 막대)를 쓰면 빈 곳에 서비스별로 이번 창에서 쓴 한도 %가 알약으로 뜸. Antigravity 5시간·주간, Codex·Claude 주간, OpenCode 월간. 초록은 50% 아래, 노랑은 80% 아래, 빨강은 그 위. 알약 밑 얇은 줄은 초기화까지 흐른 시간이라, 색이 줄보다 앞서 있으면 빨리 쓰는 중임. 설정 → **도크 한도 알약** 에서 서비스마다 켜고 끔.
 - PC와 노트북을 같이 쓰면 메뉴의 **내 기기 공유 (구글 드라이브)** 를 켜 둠. 두 기기 사용량을 합쳐서 "나"로 셈. 이번 주 줄에는 기기마다 쓴 몫이 따로 나옴. Codex는 두 기기를 같은 시간에 쓴 몫을 그때 쓴 토큰 비율로 나눔. 두 기기 모두 최신 버전이어야 두 화면이 같게 나옴.
 - 업데이트는 자동임. 새 버전이 준비되면 메뉴 맨 위에 **업데이트 적용 · 재시작** 이 생김.
 

@@ -1,53 +1,108 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="700" viewBox="0 0 1280 700">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
   <defs>
     <filter id="shadow" x="-10%" y="-10%" width="120%" height="140%">
       <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#1e1b4b" flood-opacity="0.12"/>
     </filter>
   </defs>
   <g font-family="'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR','Segoe UI',sans-serif">
-    <!-- 1 -->
+    <!-- 1 한 턴 통계 -->
     <g transform="translate(10 12)" filter="url(#shadow)">
-      <rect width="616" height="320" rx="28" fill="#ffffff" stroke="#e5e7ef"/>
-      <rect x="40" y="40" width="88" height="88" rx="22" fill="#ede9fe"/>
-      <g fill="none" stroke="#6d5bd0" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="84" cy="84" r="25"/><path d="M84 66v18l13 10"/>
+      <rect width="296" height="296" rx="24" fill="#ffffff" stroke="#e5e7ef"/>
+      <rect x="28" y="28" width="68" height="68" rx="18" fill="#ede9fe"/>
+      <g fill="none" stroke="#6d5bd0" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="62" cy="62" r="19"/><path d="M62 48v14l10 8"/>
       </g>
-      <text x="40" y="190" fill="#1f2328" font-size="42" font-weight="700">한 턴 통계</text>
-      <text x="40" y="240" fill="#4b5563" font-size="29">쓴 토큰 · 걸린 시간 · 초당 토큰</text>
-      <text x="40" y="282" fill="#6d5bd0" font-size="25" font-weight="700">Codex · Claude 둘 다</text>
+      <text x="28" y="150" fill="#1f2328" font-size="30" font-weight="700">한 턴 통계</text>
+      <text x="28" y="192" fill="#4b5563" font-size="19">쓴 토큰 · 걸린 시간</text>
+      <text x="28" y="220" fill="#4b5563" font-size="19">초당 토큰 · 컨텍스트 원</text>
+      <text x="28" y="262" fill="#6d5bd0" font-size="17" font-weight="700">턴이 끝나면 바로</text>
     </g>
-    <!-- 2 -->
-    <g transform="translate(654 12)" filter="url(#shadow)">
-      <rect width="616" height="320" rx="28" fill="#ffffff" stroke="#e5e7ef"/>
-      <rect x="40" y="40" width="88" height="88" rx="22" fill="#fae8ff"/>
-      <g fill="none" stroke="#a21caf" stroke-width="6" stroke-linecap="round">
-        <path d="M84 59a25 25 0 1 1-25 25"/><path d="M84 59v25h-25"/>
+    <!-- 2 주간 한도 -->
+    <g transform="translate(326 12)" filter="url(#shadow)">
+      <rect width="296" height="296" rx="24" fill="#ffffff" stroke="#e5e7ef"/>
+      <rect x="28" y="28" width="68" height="68" rx="18" fill="#fae8ff"/>
+      <g fill="none" stroke="#a21caf" stroke-width="5" stroke-linecap="round">
+        <path d="M62 43a19 19 0 1 1-19 19"/><path d="M62 43v19h-19"/>
       </g>
-      <text x="40" y="190" fill="#1f2328" font-size="42" font-weight="700">주간 한도</text>
-      <text x="40" y="240" fill="#4b5563" font-size="29">이번 주 사용량 중 내 몫 · 다른 곳 몫</text>
-      <text x="40" y="282" fill="#a21caf" font-size="25" font-weight="700">초기화 시각도 표시</text>
+      <text x="28" y="150" fill="#1f2328" font-size="30" font-weight="700">주간 한도</text>
+      <text x="28" y="192" fill="#4b5563" font-size="19">이번 주 내 몫 · 다른 곳 몫</text>
+      <text x="28" y="220" fill="#4b5563" font-size="19">초기화까지 흐른 시간</text>
+      <text x="28" y="262" fill="#a21caf" font-size="17" font-weight="700">Codex · Claude</text>
     </g>
-    <!-- 3 -->
-    <g transform="translate(10 362)" filter="url(#shadow)">
-      <rect width="616" height="320" rx="28" fill="#ffffff" stroke="#e5e7ef"/>
-      <rect x="40" y="40" width="88" height="88" rx="22" fill="#dcfce7"/>
-      <g fill="none" stroke="#15803d" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="58" y="64" width="52" height="34" rx="5"/><path d="M72 110h24M84 98v12"/>
+    <!-- 3 앱 6개 -->
+    <g transform="translate(642 12)" filter="url(#shadow)">
+      <rect width="296" height="296" rx="24" fill="#ffffff" stroke="#e5e7ef"/>
+      <rect x="28" y="28" width="68" height="68" rx="18" fill="#fef3c7"/>
+      <g fill="none" stroke="#b45309" stroke-width="5" stroke-linejoin="round">
+        <rect x="45" y="45" width="14" height="14" rx="3"/><rect x="65" y="45" width="14" height="14" rx="3"/>
+        <rect x="45" y="65" width="14" height="14" rx="3"/><rect x="65" y="65" width="14" height="14" rx="3"/>
       </g>
-      <text x="40" y="190" fill="#1f2328" font-size="42" font-weight="700">내 기기 합치기</text>
-      <text x="40" y="240" fill="#4b5563" font-size="29">PC와 노트북 사용량을 묶어서 셈</text>
-      <text x="40" y="282" fill="#15803d" font-size="25" font-weight="700">서버 없이, 내 구글 드라이브만</text>
+      <text x="28" y="150" fill="#1f2328" font-size="30" font-weight="700">앱 6개</text>
+      <text x="28" y="192" fill="#4b5563" font-size="17.5">Codex · Claude · Antigravity</text>
+      <text x="28" y="220" fill="#4b5563" font-size="17.5">OpenCode · DeepSeek · Paseo</text>
+      <text x="28" y="262" fill="#b45309" font-size="17" font-weight="700">앱마다 자리 따로 정함</text>
     </g>
-    <!-- 4 -->
-    <g transform="translate(654 362)" filter="url(#shadow)">
-      <rect width="616" height="320" rx="28" fill="#ffffff" stroke="#e5e7ef"/>
-      <rect x="40" y="40" width="88" height="88" rx="22" fill="#e0f2fe"/>
-      <g fill="none" stroke="#0369a1" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M84 60v34M70 80l14 14 14-14"/><path d="M64 108h40"/>
+    <!-- 4 도크 한도 알약 -->
+    <g transform="translate(958 12)" filter="url(#shadow)">
+      <rect width="296" height="296" rx="24" fill="#ffffff" stroke="#e5e7ef"/>
+      <rect x="28" y="28" width="68" height="68" rx="18" fill="#dcfce7"/>
+      <g stroke-linecap="round">
+        <rect x="42" y="50" width="40" height="18" rx="5" fill="none" stroke="#15803d" stroke-width="4"/>
+        <rect x="44" y="52" width="20" height="14" rx="3" fill="#15803d"/>
+        <path d="M42 77h40" stroke="#15803d" stroke-width="4" opacity=".45"/>
       </g>
-      <text x="40" y="190" fill="#1f2328" font-size="42" font-weight="700">자동 업데이트</text>
-      <text x="40" y="240" fill="#4b5563" font-size="29">새 버전을 알아서 받아 둠</text>
-      <text x="40" y="282" fill="#0369a1" font-size="25" font-weight="700">설치는 한 번만</text>
+      <text x="28" y="150" fill="#1f2328" font-size="30" font-weight="700">도크 한도 알약</text>
+      <text x="28" y="192" fill="#4b5563" font-size="19">PowerToys 도크에 서비스별</text>
+      <text x="28" y="220" fill="#4b5563" font-size="19">쓴 한도 %와 흐른 시간</text>
+      <text x="28" y="262" fill="#15803d" font-size="17" font-weight="700">서비스마다 켜고 끔</text>
+    </g>
+    <!-- 5 자동 압축 -->
+    <g transform="translate(10 330)" filter="url(#shadow)">
+      <rect width="296" height="296" rx="24" fill="#ffffff" stroke="#e5e7ef"/>
+      <rect x="28" y="28" width="68" height="68" rx="18" fill="#ffedd5"/>
+      <g fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M44 46l12 12M56 50v8h-8"/><path d="M80 78l-12-12M68 74v-8h8"/>
+      </g>
+      <text x="28" y="150" fill="#1f2328" font-size="30" font-weight="700">자동 압축</text>
+      <text x="28" y="192" fill="#4b5563" font-size="19">긴 채팅을 캐시가 식기 전에</text>
+      <text x="28" y="220" fill="#4b5563" font-size="19">조용할 때만, 턴은 안 끊음</text>
+      <text x="28" y="262" fill="#c2410c" font-size="17" font-weight="700">Antigravity · Paseo · Claude</text>
+    </g>
+    <!-- 6 CPU·램·GPU -->
+    <g transform="translate(326 330)" filter="url(#shadow)">
+      <rect width="296" height="296" rx="24" fill="#ffffff" stroke="#e5e7ef"/>
+      <rect x="28" y="28" width="68" height="68" rx="18" fill="#e0e7ff"/>
+      <g fill="#4338ca">
+        <rect x="43" y="56" width="10" height="24" rx="2"/><rect x="57" y="46" width="10" height="34" rx="2" opacity=".75"/><rect x="71" y="62" width="10" height="18" rx="2" opacity=".55"/>
+      </g>
+      <text x="28" y="150" fill="#1f2328" font-size="30" font-weight="700">CPU · 램 · GPU</text>
+      <text x="28" y="192" fill="#4b5563" font-size="19">막대 세 개와 CPU를 가장</text>
+      <text x="28" y="220" fill="#4b5563" font-size="19">많이 쓰는 프로그램 두 줄</text>
+      <text x="28" y="262" fill="#4338ca" font-size="17" font-weight="700">설정에서 켬</text>
+    </g>
+    <!-- 7 내 기기 합치기 -->
+    <g transform="translate(642 330)" filter="url(#shadow)">
+      <rect width="296" height="296" rx="24" fill="#ffffff" stroke="#e5e7ef"/>
+      <rect x="28" y="28" width="68" height="68" rx="18" fill="#ccfbf1"/>
+      <g fill="none" stroke="#0f766e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="41" y="46" width="42" height="27" rx="4"/><path d="M52 84h20M62 73v11"/>
+      </g>
+      <text x="28" y="150" fill="#1f2328" font-size="30" font-weight="700">내 기기 합치기</text>
+      <text x="28" y="192" fill="#4b5563" font-size="19">PC와 노트북 사용량을</text>
+      <text x="28" y="220" fill="#4b5563" font-size="19">"나"로 묶어서 셈</text>
+      <text x="28" y="262" fill="#0f766e" font-size="17" font-weight="700">서버 없이, 내 구글 드라이브만</text>
+    </g>
+    <!-- 8 자동 업데이트 -->
+    <g transform="translate(958 330)" filter="url(#shadow)">
+      <rect width="296" height="296" rx="24" fill="#ffffff" stroke="#e5e7ef"/>
+      <rect x="28" y="28" width="68" height="68" rx="18" fill="#e0f2fe"/>
+      <g fill="none" stroke="#0369a1" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M62 44v26M51 60l11 11 11-11"/><path d="M47 81h30"/>
+      </g>
+      <text x="28" y="150" fill="#1f2328" font-size="30" font-weight="700">자동 업데이트</text>
+      <text x="28" y="192" fill="#4b5563" font-size="19">새 버전을 알아서 받아 둠</text>
+      <text x="28" y="220" fill="#4b5563" font-size="19">메뉴에서 한 번 누르면 적용</text>
+      <text x="28" y="262" fill="#0369a1" font-size="17" font-weight="700">설치는 한 번만</text>
     </g>
   </g>
 </svg>
