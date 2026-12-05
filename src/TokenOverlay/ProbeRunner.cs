@@ -131,9 +131,42 @@ internal static partial class ProbeRunner
             WriteJson(args[1], DeepSeekChecks.Run(Path.GetDirectoryName(Path.GetFullPath(args[1]))!));
             return true;
         }
+        if (args.Count >= 2 && args[0] == "--paseo-tests")
+        {
+            WriteJson(args[1], PaseoChecks.Run(Path.GetDirectoryName(Path.GetFullPath(args[1]))!));
+            return true;
+        }
+        if (args.Count >= 2 && args[0] == "--menu-refresh-tests")
+        {
+            PrepareWindowProbeDpiAwareness();
+            WriteJson(args[1], MenuChecks.Run());
+            return true;
+        }
+        if (args.Count >= 2 && args[0] == "--dock-pills-tests")
+        {
+            WriteJson(args[1], DockPillsChecks.Run());
+            return true;
+        }
+        if (args.Count >= 2 && args[0] == "--dock-pills-probe")
+        {
+            PrepareWindowProbeDpiAwareness();
+            WriteJson(args[1], DockPillsChecks.Probe(args.Count >= 3 ? args[2] : null));
+            return true;
+        }
+        if (args.Count >= 2 && args[0] == "--paseo-probe")
+        {
+            PrepareWindowProbeDpiAwareness();
+            WriteJson(args[1], PaseoProbe.Run(args.Count >= 3 ? args[2] : null));
+            return true;
+        }
         if (args.Count >= 2 && args[0] == "--antigravity-compact-probe")
         {
             WriteJson(args[1], new AntigravityCompactor().Inspect());
+            return true;
+        }
+        if (args.Count >= 2 && args[0] == "--paseo-compact-probe")
+        {
+            WriteJson(args[1], new PaseoCompactor(SessionPathResolver.Resolve()).Inspect());
             return true;
         }
         if (args.Count >= 2 && args[0] == "--antigravity-tests")

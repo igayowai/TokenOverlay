@@ -10,7 +10,7 @@ namespace TokenOverlay;
 // Its own turns are not read yet: the capsule waits as for a chat not known, with the Claude anchor setting.
 // DeepSeek Harness: its desktop app the same way (user, 2026-11-13: "deepseek harness 앱에서도 opencode처럼 오버레이
 // 뜨게 해줘"); its turns are not read either.
-internal enum HostApp { None, Codex, Claude, OpenCode, DeepSeekHarness, Antigravity }
+internal enum HostApp { None, Codex, Claude, OpenCode, DeepSeekHarness, Antigravity, Paseo }
 
 // Claude desktop "Code" tab sessions only. Regular claude.ai chats keep no local per-turn usage,
 // so they are reported as unavailable instead of being estimated.
@@ -580,6 +580,10 @@ internal sealed class ClaudeDesktopSource
         var snapshot = id is null ? null : Snapshot(ReaderFor(id), id, log!, title);
         return new ClaudePollResult(route, snapshot, -2 - _version) { Panes = Panes(target, paneFacts, title, snapshot) };
     }
+
+    // A session known by its id (Paseo names the Claude Code session it runs); null when its log is not found.
+    internal TokenSnapshot? ReadById(string id, string? title) =>
+        _index.FindLog(id) is { } log ? Snapshot(ReaderFor(id), id, log, title) : null;
 
     private ClaudeTurnReader ReaderFor(string id)
     {

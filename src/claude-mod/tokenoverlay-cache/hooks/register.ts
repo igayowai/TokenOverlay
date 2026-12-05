@@ -1,7 +1,8 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 // TokenOverlay's partner inside each Claude Code session. The overlay cannot reach a session, so the two meet in files
-// under %APPDATA%\TokenOverlay\cache-bridge:
+// under %APPDATA%\TokenOverlay\cache-bridge on Windows, ~/Library/Application Support/TokenOverlay/cache-bridge on a Mac
+// (build 14; see bridgeFolder):
 //   <session>.ping  the overlay writes a request id there when the person presses 핑 for this session
 //   <session>.keep  the overlay writes {"until": ms} there while 유지 is on for this session (8 hours at most)
 //   <session>.compact  the overlay writes a request id there when the person presses 압축 for this session, or
@@ -67,12 +68,33 @@ let tries = { stretch: 0, count: 0 }
 // The claude.exe this session runs in (0 until known), so the overlay can name the session that started a busy
 // program: a session the desktop app starts fresh has no id on its command line (2026-11-09).
 let pid = 0
+// The path separator of the system the session runs on: Windows paths keep the backslashes of builds up to 13, a Mac
+// gets slashes (build 14). Set with the folder at the session's start.
+let sep = '\\'
 
-// The parent of a process run without a shell is this session's own process.
+// Where the overlay meets this mod: %APPDATA%\TokenOverlay\cache-bridge on Windows (APPDATA is set there alone), else
+// $HOME/Library/Application Support/TokenOverlay/cache-bridge (the Mac overlay's data folder). Empty when neither is
+// known: the mod then does nothing.
+async function bridgeFolder($: EngineInterface) {
+  const appData = await $.env.get('APPDATA')
+  if (appData) {
+    sep = '\\'
+    return `${appData}\\TokenOverlay\\cache-bridge`
+  }
+  const home = await $.env.get('HOME')
+  sep = '/'
+  return home ? `${home}/Library/Application Support/TokenOverlay/cache-bridge` : ''
+}
+
+// The parent of a process run without a shell is this session's own process: on Windows asked of PowerShell, elsewhere
+// the shell's own parent ($PPID of a /bin/sh run directly).
 async function findPid($: EngineInterface) {
   try {
-    const result = await $.process.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-      '(Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId'], { timeoutMs: 30_000 })
+    const command = sep === '\\'
+      ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+        '(Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId']
+      : ['/bin/sh', '-c', 'echo $PPID']
+    const result = await $.process.run(command, { timeoutMs: 30_000 })
     const found = Number(result.stdout.trim())
     if (result.exitCode === 0 && Number.isInteger(found) && found > 0) pid = found
   } catch (error) {
@@ -87,18 +109,18 @@ async function keep($: EngineInterface) {
   // per idle stretch, a stopped session's refusal reported as such, 8: turn-end compaction at 400k, busy kept by the
   // main loop alone, 9: the session's process id, 10: turn-end compaction asked by the overlay alone, 11: its
   // instructions without the size, which the overlay now sets, 12: a turn-end request older than the session's last
-  // request or compaction is dropped, not run, 13: a compaction it asked for that another overtook is vetoed), since edits
-  // reach a running session only on a restart.
+  // request or compaction is dropped, not run, 13: a compaction it asked for that another overtook is vetoed, 14: runs on
+  // a Mac too, with the Mac overlay's bridge folder and slashes), since edits reach a running session only on a restart.
   const report = {
-    v: 1, code: 13, sessionId, aliveAt: await $.clock.now(), busy, ...kept, ...measured, ...(keepUntil ? { keepUntil } : {}), ...(pid ? { pid } : {}),
+    v: 1, code: 14, sessionId, aliveAt: await $.clock.now(), busy, ...kept, ...measured, ...(keepUntil ? { keepUntil } : {}), ...(pid ? { pid } : {}),
   }
-  await $.fs.write(`${folder}\\${sessionId}.json`, JSON.stringify(report))
+  await $.fs.write(`${folder}${sep}${sessionId}.json`, JSON.stringify(report))
 }
 
 // What the session's last process knew, from its own report and not from $.store: one store file shared by all
 // sessions, zeroed when the PC went down (2026-10-31), made every session's start throw before its tick was set up.
 async function restore($: EngineInterface) {
-  const file = `${folder}\\${sessionId}.json`
+  const file = `${folder}${sep}${sessionId}.json`
   if (!folder || !(await $.fs.exists(file))) return
   const r = JSON.parse(await $.fs.read(file))
   if (typeof r.lastAt !== 'number') return
@@ -119,8 +141,8 @@ async function oldRequest($: EngineInterface, file: string, now: number) {
 async function settleRequests($: EngineInterface) {
   if (!folder) return
   const now = await $.clock.now()
-  kept.handled = (await oldRequest($, `${folder}\\${sessionId}.ping`, now)) ?? kept.handled
-  kept.compactHandled = (await oldRequest($, `${folder}\\${sessionId}.compact`, now)) ?? kept.compactHandled
+  kept.handled = (await oldRequest($, `${folder}${sep}${sessionId}.ping`, now)) ?? kept.handled
+  kept.compactHandled = (await oldRequest($, `${folder}${sep}${sessionId}.compact`, now)) ?? kept.compactHandled
 }
 
 // A session the mod joined after its last request (installed or reloaded while it sat idle): the context from the
@@ -129,12 +151,12 @@ async function seed($: EngineInterface) {
   if (kept.lastAt) return
   const tokens = (await $.session.usage()).context.tokens ?? 0
   if (!tokens) return
-  const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''}\\.claude`
-  const projects = `${config}\\projects`
+  const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''}${sep}.claude`
+  const projects = `${config}${sep}projects`
   if (!(await $.fs.exists(projects))) return
   for (const dir of await $.fs.list(projects)) {
     if (dir.kind !== 'dir') continue
-    const log = `${projects}\\${dir.name}\\${sessionId}.jsonl`
+    const log = `${projects}${sep}${dir.name}${sep}${sessionId}.jsonl`
     if (!(await $.fs.exists(log))) continue
     kept.lastAt = (await $.fs.stat(log)).mtimeMs
     kept.context = tokens
@@ -227,7 +249,7 @@ function overtaken(e: { agentId?: string; instructions?: string }) {
 }
 
 async function readKeep($: EngineInterface, now: number): Promise<number> {
-  const file = `${folder}\\${sessionId}.keep`
+  const file = `${folder}${sep}${sessionId}.keep`
   if (!(await $.fs.exists(file))) return 0
   try {
     const until = Number(JSON.parse(await $.fs.read(file)).until)
@@ -242,7 +264,7 @@ async function tick($: EngineInterface) {
   working = true
   try {
     const now = await $.clock.now()
-    const request = `${folder}\\${sessionId}.ping`
+    const request = `${folder}${sep}${sessionId}.ping`
     if (await $.fs.exists(request)) {
       const id = (await $.fs.read(request)).trim()
       if (id && id !== kept.handled) {
@@ -252,7 +274,7 @@ async function tick($: EngineInterface) {
     }
     // 압축 asked from the overlay (the person's button, or its turn-end rule): run once the session is not answering,
     // whatever its size or cache. A retry the overlay asks takes the other way than the attempt it follows.
-    const compactAsk = `${folder}\\${sessionId}.compact`
+    const compactAsk = `${folder}${sep}${sessionId}.compact`
     if (!busy && (await $.fs.exists(compactAsk))) {
       const id = (await $.fs.read(compactAsk)).trim()
       const turnEnd = id.startsWith(TURN_END_PREFIX)
@@ -300,8 +322,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     sessionId = await $.session.id()
-    const appData = await $.env.get('APPDATA')
-    folder = appData ? `${appData}\\TokenOverlay\\cache-bridge` : ''
+    folder = await bridgeFolder($)
     try { await restore($) } catch (error) { $.ui.log(`tokenoverlay-cache: 지난 보고를 못 읽음 (${String(error)})`) }
     try { await settleRequests($) } catch (error) { $.ui.log(`tokenoverlay-cache: 지난 요청을 못 읽음 (${String(error)})`) }
     await measure($)

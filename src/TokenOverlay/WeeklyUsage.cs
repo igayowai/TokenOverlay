@@ -725,6 +725,10 @@ internal sealed class WeeklyUsageMonitor : IDisposable
     // The lines as the list footer shows them.
     public string? Footer => _line is { } line ? string.Join("\n", new[] { line, _resetLine, _staleLine }.OfType<string>()) : null;
     internal IReadOnlyList<WeeklyWindow> LastWindows { get; private set; } = [];
+
+    // The running week of the account in use now (the user's own, or the other account's while that one is in), for the
+    // dock pills; null while no fresh reading says how far it is.
+    internal WeeklyWindow? Current { get; private set; }
     internal IReadOnlyList<WeeklySample> ApiSamples => _apiSamples;
     // For bug reports: what the last pass wrote to the share and read from each other device there.
     internal string ShareNote { get; private set; } = "not read yet";
@@ -813,7 +817,7 @@ internal sealed class WeeklyUsageMonitor : IDisposable
         var samples = WeeklyUsageMath.Merge(ownSamples, shared.Readings);
         if (samples.Count == 0 || now.ToUnixTimeMilliseconds() - samples[^1].AtMs > (long)Stale.TotalMilliseconds)
         {
-            LastWindows = []; _line = null; _resetLine = null; _staleLine = null;
+            LastWindows = []; Current = null; _line = null; _resetLine = null; _staleLine = null;
             DiagnosticLog.Change("claude-weekly-line", $"none · {samples.Count} readings, last {DriveShare.When(samples.LastOrDefault().AtMs)}");
             Save(now, force: false);
             return;
@@ -840,6 +844,7 @@ internal sealed class WeeklyUsageMonitor : IDisposable
             windows[^1] = running with { ThisPcOnly = own, Devices = parts };
         }
         LastWindows = windows;
+        Current = windows[^1];
         _line = WeeklyUsageMath.Line(LastWindows[^1], othersShare ? _sharedTo?.SplitNames() : null, shared.PeopleNames);
         _resetLine = _resetMs > 0 ? WeeklyUsageMath.ResetLine(_resetMs, now) : null;
         // Asked and refused (no login, expired, network…) for a while, with no newer reading from the app or another device.
@@ -1047,11 +1052,13 @@ internal sealed class WeeklyUsageMonitor : IDisposable
         _resetLine = null; _staleLine = null;
         if (readings.Length == 0 || now.ToUnixTimeMilliseconds() - readings[^1].AtMs > (long)Stale.TotalMilliseconds)
         {
+            Current = null;
             _line = WeeklySplit.Unknown(other.Name, "Claude 앱");
             DiagnosticLog.Change("claude-weekly-line", "other account · no readings");
             return;
         }
         var windows = WeeklyUsageMath.Windows(readings, _responses.Values.Where(r => Theirs(r.AtMs)), _allPresence.Where(Theirs));
+        Current = windows[^1];
         _line = WeeklySplit.Named(other.Name, WeeklyUsageMath.Line(windows[^1], null, null));
         DiagnosticLog.Change("claude-weekly-line", "other account · week from " + DriveShare.When(windows[^1].StartMs));
     }

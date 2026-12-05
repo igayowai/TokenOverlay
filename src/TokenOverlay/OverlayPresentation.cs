@@ -52,6 +52,8 @@ internal sealed record OverlayPresentation(
     public string? WorkerCacheLine { get; init; }
     // The worker's API provider routes, one per line, at the left of the rows under its name.
     public string? WorkerProvider { get; init; }
+    // The rows are a Paseo agent's sub-agents (models at the left, tokens at the right), not a worker's optional lines.
+    public bool ChildRows { get; init; }
     public IReadOnlyList<HistoryRow> History { get; init; } = [];
     // The table's title and column header (when | tokens | time | rate | model | cache | name). The Ctrl list now fills
     // the table with OpenAI's complimentary tokens instead of the recent turns (OpenAiFreeTokens.cs), under its own words.

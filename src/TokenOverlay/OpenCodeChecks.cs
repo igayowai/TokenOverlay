@@ -146,6 +146,18 @@ internal static class OpenCodeChecks
         Check(TurnPresentation.Create(read.Snapshot) is { SubLine: "모델 250.00 TPS", SubLine2: "생성 500.00 TPS", RingNote: "Deepseek V4.1 Flash\n850K" } shown
             && shown.Secondary.Value == "100.00",
             "the capsule shows TPS, 모델 and 생성 for OpenCode, and the ring's note");
+
+        // A compaction is a row of its own the turn reader skips; PaseoCompactor asks whether it is the newest (2026-12-05).
+        var answeredLast = source.CompactedLast("ses_main");
+        db = OpenCodeSource.Sqlite.Open(path, write: true);
+        try
+        {
+            Check(OpenCodeSource.Sqlite.Execute(db, "insert into session_message values ('msg_9999', 'ses_main', 'compaction', 9999, 1, 1,"
+                + " json_object('tokens', json_object('input', 460922, 'output', 3146), 'summary', '본문'))"), "compaction fixture row");
+        }
+        finally { OpenCodeSource.Sqlite.Close(db); }
+        Check(answeredLast == false && source.CompactedLast("ses_main") == true && source.CompactedLast("ses_none") == false,
+            "compaction: the newest model row being a compaction is told apart from an answer");
         File.Delete(path);
 
         return new { passed = true, checks = checks.Select(name => new { name, passed = true }).ToArray() };

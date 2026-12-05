@@ -6,6 +6,8 @@ internal sealed partial class OverlayContext
     private ContextMenuStrip BuildTrayMenu()
     {
         var menu = new ContextMenuStrip();
+        // First of the Opening handlers: after a screen change (Parsec's FHD) the submenus get new windows (MenuDisplayRefresh).
+        menu.Opening += (_, _) => MenuDisplayRefresh.OnOpening(menu);
         menu.Items.Add(_sessionMenuItem);
         _pinSessionMenuItem.CheckedChanged += (_, _) =>
         {
@@ -24,7 +26,7 @@ internal sealed partial class OverlayContext
 
         // Each app keeps its own placement.
         foreach (var (app, name) in new[] { (HostApp.Claude, "Claude 배치"), (HostApp.Codex, "Codex 배치"),
-                     (HostApp.OpenCode, "OpenCode 배치"), (HostApp.DeepSeekHarness, "DeepSeek Harness 배치"), (HostApp.Antigravity, "Antigravity 배치") })
+                     (HostApp.OpenCode, "OpenCode 배치"), (HostApp.DeepSeekHarness, "DeepSeek Harness 배치"), (HostApp.Antigravity, "Antigravity 배치"), (HostApp.Paseo, "Paseo 배치") })
         {
             var appMenu = new ToolStripMenuItem(name);
             AddAnchorMenu(appMenu, app, "제목 표시줄 오른쪽", AnchorMode.TitleBarTopRight);
@@ -216,6 +218,31 @@ internal sealed partial class OverlayContext
             DiagnosticLog.Info("antigravity-compact", _settings.AntigravityCompactEnabled ? "switched on" : "switched off");
         };
         settingsMenu.DropDownItems.Add(antigravityCompactItem);
+        // Paseo's agents get their provider's /compact by the same rule, through Paseo's CLI (PaseoCompactor, 2026-12-05).
+        var paseoCompactItem = new ToolStripMenuItem("Paseo 자동 압축") { Checked = _settings.PaseoCompactEnabled,
+            ToolTipText = $"Paseo의 Codex·Antigravity·OpenCode 에이전트가 컨텍스트 {AntigravityCompactor.At / 1000}K 이상에서 쉬고 "
+                + $"{AntigravityCompactor.Quiet.TotalMinutes:0}분 조용하면 캐시가 식기 전에 Paseo로 /compact를 보냄 "
+                + $"({AntigravityCompactor.Late.TotalMinutes:0}분 넘게 쉰 에이전트, 하위 에이전트가 도는 에이전트는 안 함) · 도는 턴은 끊지 않음" };
+        paseoCompactItem.Click += (_, _) =>
+        {
+            _settings.PaseoCompactEnabled = !_settings.PaseoCompactEnabled;
+            paseoCompactItem.Checked = _settings.PaseoCompactEnabled;
+            if (_paseoCompactor is not null) _paseoCompactor.Enabled = _settings.PaseoCompactEnabled;
+            if (!_settings.TrySave(_settingsPath)) NotifySaveFailure("Paseo 자동 압축 설정을 저장하지 못했음.");
+            DiagnosticLog.Info("paseo-compact", _settings.PaseoCompactEnabled ? "switched on" : "switched off");
+        };
+        settingsMenu.DropDownItems.Add(paseoCompactItem);
+        // Limit pills over the PowerToys dock's empty left part (DockPills.cs, 2026-12-04).
+        var dockPillsItem = new ToolStripMenuItem("도크 한도 알약") { Checked = _settings.DockPillsEnabled,
+            ToolTipText = "PowerToys 도크 왼쪽 빈 곳에 남은 한도 %: Antigravity(Gemini) 5시간·주간, Codex·Claude·OpenCode 주간 · 남은 만큼 색이 참 (초록 50% 이상, 노랑 20% 이상, 빨강 그 아래)" };
+        dockPillsItem.Click += (_, _) =>
+        {
+            _settings.DockPillsEnabled = !_settings.DockPillsEnabled;
+            dockPillsItem.Checked = _settings.DockPillsEnabled;
+            if (!_settings.TrySave(_settingsPath)) NotifySaveFailure("도크 한도 알약 설정을 저장하지 못했음.");
+            DiagnosticLog.Info("dock-pills", _settings.DockPillsEnabled ? "switched on" : "switched off");
+        };
+        settingsMenu.DropDownItems.Add(dockPillsItem);
 
         // Model-rate telemetry is always on while the overlay runs: there is no off switch, the item shows each
         // app's state and a click connects again. Disconnecting is only offered together with quitting (below).

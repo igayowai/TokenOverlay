@@ -150,6 +150,10 @@ internal sealed class AntigravityCompactor : IDisposable
         return found;
     }
 
+    // A chat's tail and context, read whatever it says (PaseoCompactor reads the agy CLI's chats through a compactor whose
+    // home is the CLI's store; nothing is sent from there).
+    internal (Tail Tail, long Context)? ReadChat(string id) => ReadChat(id, _ => true);
+
     // A chat's newest steps and its context: Antigravity's own count from the newest gen row (what the ring shows), or
     // the last request's input and cache when that row has none.
     private (Tail Tail, long Context)? ReadChat(string id, Func<Tail, bool> worth)
@@ -206,10 +210,12 @@ internal sealed class AntigravityCompactor : IDisposable
         }
     }
 
-    // The running server's http port and CSRF token, from the newest hub file.
-    private (int Port, string Token)? Hub()
+    private (int Port, string Token)? Hub() => Hub(_home);
+
+    // The running server's http port and CSRF token, from the newest hub file (also used by the limits reader).
+    internal static (int Port, string Token)? Hub(string home)
     {
-        var folder = Path.Combine(_home, "daemon");
+        var folder = Path.Combine(home, "daemon");
         if (!Directory.Exists(folder)) return null;
         var newest = new DirectoryInfo(folder).GetFiles("hub_*.json").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
         if (newest is null) return null;

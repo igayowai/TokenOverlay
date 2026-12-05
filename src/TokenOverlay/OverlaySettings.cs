@@ -94,12 +94,15 @@ internal sealed class OverlaySettings
         public int? OpenCodeAnchorMode { get; set; }
         public int? DeepSeekAnchorMode { get; set; }
         public int? AntigravityAnchorMode { get; set; }
+        public int? PaseoAnchorMode { get; set; }
         public bool? ContextRingEnabled { get; set; }
         public bool? CpuMeterEnabled { get; set; }
         public bool? CacheHitLineEnabled { get; set; }
         public bool? ProviderLineEnabled { get; set; }
         public bool? CacheWarningEnabled { get; set; }
         public bool? AntigravityCompactEnabled { get; set; }
+        public bool? PaseoCompactEnabled { get; set; }
+        public bool? DockPillsEnabled { get; set; }
         public int? Theme { get; set; }
         public int? VisibleFields { get; set; }
         public int? CollapsedPrimaryField { get; set; }
@@ -126,6 +129,7 @@ internal sealed class OverlaySettings
     public AnchorMode OpenCodeAnchorMode { get; set; }
     public AnchorMode DeepSeekAnchorMode { get; set; }
     public AnchorMode AntigravityAnchorMode { get; set; }
+    public AnchorMode PaseoAnchorMode { get; set; }
     // The context-window ring on top of the capsule.
     public bool ContextRingEnabled { get; set; } = true;
     // A CPU meter (like Task Manager's tray icon) in the empty space left of the context ring, which makes the overlay
@@ -139,6 +143,11 @@ internal sealed class OverlaySettings
     public bool CacheWarningEnabled { get; set; } = true;
     // Antigravity chats compacted before Gemini's cache goes cold (see AntigravityCompactor); on unless switched off.
     public bool AntigravityCompactEnabled { get; set; } = true;
+    // Paseo's agents compacted by the same rule through Paseo's CLI (see PaseoCompactor); on unless switched off.
+    public bool PaseoCompactEnabled { get; set; } = true;
+
+    // Limit pills over the PowerToys dock's empty left part (2026-12-04).
+    public bool DockPillsEnabled { get; set; } = true;
     // Light or dark: as Windows' app mode (the default), or fixed.
     public ThemePreference Theme { get; set; }
     public DisplayField VisibleFields { get; set; }
@@ -162,6 +171,7 @@ internal sealed class OverlaySettings
             OpenCodeAnchorMode = AnchorMode.InsideBottomRight,
             DeepSeekAnchorMode = AnchorMode.InsideBottomRight,
             AntigravityAnchorMode = AnchorMode.InsideBottomRight,
+            PaseoAnchorMode = AnchorMode.InsideBottomRight,
             VisibleFields = DefaultVisibleFields,
             CollapsedPrimaryField = DisplayField.Total,
             CollapsedSecondaryField = DisplayField.ContextPercent,
@@ -228,12 +238,15 @@ internal sealed class OverlaySettings
             settings.OpenCodeAnchorMode = SanitizeAnchorMode(persisted.OpenCodeAnchorMode ?? claude);
             settings.DeepSeekAnchorMode = SanitizeAnchorMode(persisted.DeepSeekAnchorMode ?? claude);
             settings.AntigravityAnchorMode = SanitizeAnchorMode(persisted.AntigravityAnchorMode ?? claude);
+            settings.PaseoAnchorMode = SanitizeAnchorMode(persisted.PaseoAnchorMode ?? claude);
             settings.ContextRingEnabled = persisted.ContextRingEnabled ?? true;
             settings.CpuMeterEnabled = persisted.CpuMeterEnabled ?? false;
             settings.CacheHitLineEnabled = persisted.CacheHitLineEnabled ?? true;
             settings.ProviderLineEnabled = persisted.ProviderLineEnabled ?? true;
             settings.CacheWarningEnabled = persisted.CacheWarningEnabled ?? true;
             settings.AntigravityCompactEnabled = persisted.AntigravityCompactEnabled ?? true;
+            settings.PaseoCompactEnabled = persisted.PaseoCompactEnabled ?? true;
+            settings.DockPillsEnabled = persisted.DockPillsEnabled ?? true;
             settings.Theme = persisted.Theme is int theme && Enum.IsDefined((ThemePreference)theme) ? (ThemePreference)theme : ThemePreference.Auto;
             settings.VisibleFields = DisplayFieldRules.SanitizeVisible(
                 (DisplayField)(persisted.VisibleFields ?? (int)DefaultVisibleFields));
@@ -267,12 +280,15 @@ internal sealed class OverlaySettings
             OpenCodeAnchorMode = (int)SanitizeAnchorMode((int)OpenCodeAnchorMode),
             DeepSeekAnchorMode = (int)SanitizeAnchorMode((int)DeepSeekAnchorMode),
             AntigravityAnchorMode = (int)SanitizeAnchorMode((int)AntigravityAnchorMode),
+            PaseoAnchorMode = (int)SanitizeAnchorMode((int)PaseoAnchorMode),
             ContextRingEnabled = ContextRingEnabled,
             CpuMeterEnabled = CpuMeterEnabled,
             CacheHitLineEnabled = CacheHitLineEnabled,
             ProviderLineEnabled = ProviderLineEnabled,
             CacheWarningEnabled = CacheWarningEnabled,
             AntigravityCompactEnabled = AntigravityCompactEnabled,
+            PaseoCompactEnabled = PaseoCompactEnabled,
+            DockPillsEnabled = DockPillsEnabled,
             Theme = (int)Theme,
             VisibleFields = (int)DisplayFieldRules.SanitizeVisible(VisibleFields),
             CollapsedPrimaryField = (int)CollapsedPrimaryField,
@@ -317,6 +333,7 @@ internal sealed class OverlaySettings
         HostApp.OpenCode => OpenCodeAnchorMode,
         HostApp.DeepSeekHarness => DeepSeekAnchorMode,
         HostApp.Antigravity => AntigravityAnchorMode,
+        HostApp.Paseo => PaseoAnchorMode,
         _ => ClaudeAnchorMode
     };
 
@@ -328,6 +345,7 @@ internal sealed class OverlaySettings
             case HostApp.OpenCode: OpenCodeAnchorMode = mode; break;
             case HostApp.DeepSeekHarness: DeepSeekAnchorMode = mode; break;
             case HostApp.Antigravity: AntigravityAnchorMode = mode; break;
+            case HostApp.Paseo: PaseoAnchorMode = mode; break;
             default: ClaudeAnchorMode = mode; break;
         }
     }

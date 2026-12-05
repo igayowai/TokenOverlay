@@ -219,6 +219,9 @@ internal sealed class CodexWeeklyMonitor(IReadOnlyList<string> roots, Func<Drive
 
     // The list's bottom lines, or null while no week is known.
     public string? Footer => _footer;
+
+    // The week of the account in use now (the user's own, or the other account's while that one is in), for the dock pills.
+    internal CodexWeek? Current { get; private set; }
     internal IReadOnlyList<CodexWeeklySample> Samples => _samples.Values.ToArray();
 
     public void Start() => _timer ??= new System.Threading.Timer(_ => Refresh(), null, TimeSpan.FromSeconds(5), Tick);
@@ -341,6 +344,7 @@ internal sealed class CodexWeeklyMonitor(IReadOnlyList<string> roots, Func<Drive
                 (pair.Key, d < parted.Length ? (double)parted[d] : 0, pair.Value.Any(s => s.AtMs >= start))).ToArray());
             week = week with { ThisPcOnly = pcAlone, Devices = parts };
         }
+        Current = week;
         _footer = week is null ? null : CodexWeeklyMath.Line(week, mine ? share?.SplitNames() : null, people.Count == 0 ? null : people)
             + "\n" + WeeklyUsageMath.ResetLine(week.ResetMs, now)
             + (_apiEnabled && _resetCredits is int credits ? $" · 리셋 크레딧 {credits}개" : "");
@@ -359,7 +363,8 @@ internal sealed class CodexWeeklyMonitor(IReadOnlyList<string> roots, Func<Drive
         bool Theirs(long ms) => book.At(AccountBook.Codex, ms)?.Key == other.Key;
         var theirs = new SortedDictionary<long, CodexWeeklySample>(_samples.Values.Where(s => Theirs(s.AtMs)).ToDictionary(s => s.AtMs));
         foreach (var sample in _apiSamples.Where(s => Theirs(s.AtMs))) theirs.TryAdd(sample.AtMs, sample);
-        _footer = CodexWeeklyMath.Week(theirs.Values.ToArray(), now) is { } week
+        Current = CodexWeeklyMath.Week(theirs.Values.ToArray(), now);
+        _footer = Current is { } week
             ? WeeklySplit.Named(other.Name, CodexWeeklyMath.Line(week)) + "\n" + WeeklyUsageMath.ResetLine(week.ResetMs, now)
                 + (_apiEnabled && _resetCredits is int credits ? $" · 리셋 크레딧 {credits}개" : "")
             : WeeklySplit.Unknown(other.Name, "Codex");
