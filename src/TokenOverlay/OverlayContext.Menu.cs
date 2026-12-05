@@ -233,14 +233,40 @@ internal sealed partial class OverlayContext
         };
         settingsMenu.DropDownItems.Add(paseoCompactItem);
         // Limit pills over the PowerToys dock's empty left part (DockPills.cs, 2026-12-04).
-        var dockPillsItem = new ToolStripMenuItem("도크 한도 알약") { Checked = _settings.DockPillsEnabled,
-            ToolTipText = "PowerToys 도크 왼쪽 빈 곳에 남은 한도 %: Antigravity(Gemini) 5시간·주간, Codex·Claude·OpenCode 주간 · 남은 만큼 색이 참 (초록 50% 이상, 노랑 20% 이상, 빨강 그 아래)" };
-        dockPillsItem.Click += (_, _) =>
+        // A submenu since 2026-12-05: the whole strip, then each service on its own (user: "프로바이더별로 켰다 껐다 바로바로").
+        // A click redraws the strip at once and leaves the submenu open, so several can be switched in a row.
+        var dockPillsItem = new ToolStripMenuItem("도크 한도 알약");
+        var dockPillsAll = new ToolStripMenuItem("알약 보이기") { Checked = _settings.DockPillsEnabled,
+            ToolTipText = "PowerToys 도크 왼쪽 빈 곳에 쓴 한도 %: Antigravity(Gemini) 5시간·주간, Codex·Claude 주간, OpenCode 월간 · 쓴 만큼 색이 참 (초록 50% 아래, 노랑 80% 아래, 빨강 그 위)" };
+        void DockPillsChanged(string what)
+        {
+            if (!_settings.TrySave(_settingsPath)) NotifySaveFailure("도크 한도 알약 설정을 저장하지 못했음.");
+            DiagnosticLog.Info("dock-pills", what);
+            UpdateDockPills();
+        }
+        dockPillsAll.Click += (_, _) =>
         {
             _settings.DockPillsEnabled = !_settings.DockPillsEnabled;
-            dockPillsItem.Checked = _settings.DockPillsEnabled;
-            if (!_settings.TrySave(_settingsPath)) NotifySaveFailure("도크 한도 알약 설정을 저장하지 못했음.");
-            DiagnosticLog.Info("dock-pills", _settings.DockPillsEnabled ? "switched on" : "switched off");
+            dockPillsAll.Checked = _settings.DockPillsEnabled;
+            DockPillsChanged(_settings.DockPillsEnabled ? "switched on" : "switched off");
+        };
+        dockPillsItem.DropDownItems.Add(dockPillsAll);
+        dockPillsItem.DropDownItems.Add(new ToolStripSeparator());
+        foreach (var (app, name) in new[] { (HostApp.Antigravity, "Antigravity (5시간·주간)"), (HostApp.Codex, "Codex (주간)"),
+                     (HostApp.Claude, "Claude (주간)"), (HostApp.OpenCode, "OpenCode (월간)") })
+        {
+            var item = new ToolStripMenuItem(name) { Checked = _settings.DockPillShown(app) };
+            item.Click += (_, _) =>
+            {
+                _settings.SetDockPillShown(app, !_settings.DockPillShown(app));
+                item.Checked = _settings.DockPillShown(app);
+                DockPillsChanged($"{app} {(item.Checked ? "on" : "off")}");
+            };
+            dockPillsItem.DropDownItems.Add(item);
+        }
+        dockPillsItem.DropDown.Closing += (_, e) =>
+        {
+            if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true;
         };
         settingsMenu.DropDownItems.Add(dockPillsItem);
 

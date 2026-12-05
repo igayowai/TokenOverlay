@@ -20,6 +20,8 @@ internal sealed record CapsuleMeasurements(Size Size, int Primary, int Middle, i
     public int LineGap { get; init; }
     // Space above the third line: the line gap plus room for the divider that sets it apart.
     public int ExtraGap { get; init; }
+    // Space above the Paseo total block, divider included (0 = none); the block itself is part of ExtraHeight.
+    public int TotalGap { get; init; }
 }
 
 // Measure and paint with identical pixel fonts and GDI flags, independent of the current monitor DC.
@@ -151,6 +153,15 @@ internal static class AutoCapsule
             .Select(i => (left.ElementAtOrDefault(i) ?? "", right.ElementAtOrDefault(i) ?? "")).ToArray();
     }
 
+    // The Paseo total block's rows: a model at the left beside its agents and tokens at the right.
+    internal static (string Left, string Right)[] TotalRows(OverlayPresentation p)
+    {
+        var left = string.IsNullOrEmpty(p.TotalModels) ? [] : p.TotalModels.Split('\n');
+        var right = string.IsNullOrEmpty(p.TotalRates) ? [] : p.TotalRates.Split('\n');
+        return Enumerable.Range(0, Math.Max(left.Length, right.Length))
+            .Select(i => (left.ElementAtOrDefault(i) ?? "", right.ElementAtOrDefault(i) ?? "")).ToArray();
+    }
+
     // "모델 71.50 TPS" → label, value, unit: drawn like the metrics above (label font + bold value font).
     // Split from the end, so a label of several words ("DeepSeek V4.1 Flash 247 TPS") keeps "TPS" last, in its column.
     internal static (string Label, string Value, string Unit) SplitSubLine(string line)
@@ -212,7 +223,7 @@ internal static class AutoCapsule
     {
         var key = (p.Primary.CompactLabel, p.Primary.Value, p.CompactMiddle?.Value ?? "",
             p.Secondary.CompactLabel, p.Secondary.Value, p.StatusText, dpi, scale,
-            p.App, p.Running, p.Secondary.LabelAfterValue, p.SubLine + "\u0001" + p.SubLine2 + "\u0001" + p.SubLineLeft + (p.SubLineLeftBar is null ? "" : "\u0001bar") + "\u0001" + p.WorkerLine + "\u0001" + p.WorkerSubLine + "\u0001" + p.WorkerThirdLine + "\u0001" + p.WorkerCacheLine + "\u0001" + p.WorkerProvider + "\u0001" + LineGapPercent);
+            p.App, p.Running, p.Secondary.LabelAfterValue, p.SubLine + "\u0001" + p.SubLine2 + "\u0001" + p.SubLineLeft + (p.SubLineLeftBar is null ? "" : "\u0001bar") + "\u0001" + p.WorkerLine + "\u0001" + p.WorkerSubLine + "\u0001" + p.WorkerThirdLine + "\u0001" + p.WorkerCacheLine + "\u0001" + p.WorkerProvider + "\u0001" + p.TotalLine + "\u0001" + p.TotalModels + "\u0001" + p.TotalRates + "\u0001" + LineGapPercent);
         if (_lastKey == key && _last is not null) return _last;
         using var label = LabelFont(dpi, scale);
         using var value = ValueFont(dpi, scale);
@@ -264,6 +275,7 @@ internal static class AutoCapsule
             }
         }
         var extraHeight = 0;
+        var totalGap = 0;
         if (subHeight > 0 && !string.IsNullOrEmpty(p.WorkerLine))
         {
             // The worker's name at the left with its rate at the right, then its 모델, 생성 and cache hit lines at the
@@ -272,14 +284,27 @@ internal static class AutoCapsule
             extraHeight = (1 + rows.Length) * subHeight + rows.Length * lineGap;
             width = Math.Max(width, SubLineWidth(p.WorkerLine, label, value, m.CompactMetricGap) + gap + 2 * m.HorizontalPadding);
             // A row is drawn leaving a part gap (and a pixel per part) before where it begins.
-            foreach (var (left, right) in rows)
-                width = Math.Max(width, (left.Length > 0 ? Width(left, label) + gap : 0)
-                    + (right.Length > 0 ? SubLineWidth(right, label, value, m.CompactMetricGap) + (left.Length > 0 ? m.CompactMetricGap + 2 : 0) : 0)
-                    + 2 * m.HorizontalPadding);
+            void Rows((string Left, string Right)[] block)
+            {
+                foreach (var (left, right) in block)
+                    width = Math.Max(width, (left.Length > 0 ? Width(left, label) + gap : 0)
+                        + (right.Length > 0 ? SubLineWidth(right, label, value, m.CompactMetricGap) + (left.Length > 0 ? m.CompactMetricGap + 2 : 0) : 0)
+                        + 2 * m.HorizontalPadding);
+            }
+            Rows(rows);
+            // The Paseo total block under its own divider, laid out like the block above it.
+            if (!string.IsNullOrEmpty(p.TotalLine))
+            {
+                var totals = TotalRows(p);
+                totalGap = lineGap + DividerSpace(textHeight);
+                extraHeight += totalGap + (1 + totals.Length) * subHeight + totals.Length * lineGap;
+                width = Math.Max(width, SubLineWidth(p.TotalLine, label, value, m.CompactMetricGap) + gap + 2 * m.HorizontalPadding);
+                Rows(totals);
+            }
             height += extraHeight + lineGap + DividerSpace(textHeight);
         }
         _lastKey = key;
         return _last = new(new Size(width, height), primary, middle, secondary, gap, m.HorizontalPadding)
-            { ValueGap = ValueGap(m), Icon = icon, Dot = dot, Shift = shift, CountRight = noteCount is null ? 0 : lead + shift + primary, MainHeight = textHeight, SubHeight = subHeight, SubLines = subLines, ExtraHeight = extraHeight, LineGap = subHeight > 0 ? lineGap : 0, ExtraGap = extraHeight > 0 ? lineGap + DividerSpace(textHeight) : 0 };
+            { ValueGap = ValueGap(m), Icon = icon, Dot = dot, Shift = shift, CountRight = noteCount is null ? 0 : lead + shift + primary, MainHeight = textHeight, SubHeight = subHeight, SubLines = subLines, ExtraHeight = extraHeight, LineGap = subHeight > 0 ? lineGap : 0, ExtraGap = extraHeight > 0 ? lineGap + DividerSpace(textHeight) : 0, TotalGap = totalGap };
     }
 }

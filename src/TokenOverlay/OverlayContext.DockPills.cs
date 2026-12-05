@@ -55,8 +55,15 @@ internal sealed partial class OverlayContext
         }
 
         var quota = _antigravityQuota;
-        var pills = DockPillsMath.Build(quota is null ? null : (quota.Item1, quota.Item2), _codexWeekly.Current, _weekly.Current,
-            _openCodeGo2.Month ?? _openCodeGo.Month ?? _openCodeGo3.Month, DateTimeOffset.UtcNow);
+        var pills = DockPillsMath.Shown(DockPillsMath.Build(quota is null ? null : (quota.Item1, quota.Item2), _codexWeekly.Current,
+            _weekly.Current, _openCodeGo2.Month ?? _openCodeGo.Month ?? _openCodeGo3.Month, DateTimeOffset.UtcNow), _settings.DockPillShown);
+        // Every service switched off: nothing to draw.
+        if (pills.Length == 0)
+        {
+            _dockPills?.HideNow();
+            _dockPillsDrawn = null;
+            return;
+        }
         var dpi = dock.Dpi == 0 ? 96 : dock.Dpi;
         var logoSize = DockPillsMath.LogoSize(dpi);
         var drawn = DockPillsMath.Key(pills, app => DockLogos.Get(app, logoSize) is not null)
@@ -64,7 +71,8 @@ internal sealed partial class OverlayContext
         _dockPills ??= new DockPillsForm();
         if (drawn != _dockPillsDrawn)
         {
-            using var picture = DockPillsMath.Render(pills, dock.Dpi, _dockPalette, DockLogos.Get);
+            var dark = _dockPalette.Background.R < 128;
+            using var picture = DockPillsMath.Render(pills, dock.Dpi, _dockPalette, (app, size) => DockLogos.Get(app, size, dark));
             var margin = (int)Math.Round(12.0 * dpi / 96);
             _dockPills.Present(picture, new Point(dock.Bounds.Left + margin, dock.Bounds.Top + (dock.Bounds.Height - picture.Height) / 2), dock.Handle);
             _dockPillsDrawn = drawn;

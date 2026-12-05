@@ -80,7 +80,8 @@ internal static class PaseoProbe
             agents = agents.OrderByDescending(a => a.Activity).Select(a => new
             {
                 id = a.Id[..Math.Min(8, a.Id.Length)], a.Provider, model = PaseoAgents.ModelName(a), a.Status,
-                child = a.ParentId is not null, nativeId = a.NativeId is not null, at = a.Activity.ToLocalTime().ToString("MM-dd HH:mm:ss")
+                child = a.ParentId is not null, nativeId = a.NativeId is not null, at = a.Activity.ToLocalTime().ToString("MM-dd HH:mm:ss"),
+                detached = a.Detached, creator = source.Creator(a) is { } c ? c[..Math.Min(8, c.Length)] : null
             }).ToArray(),
             windowTitleLength = window?.Length, pollMs, front,
             children = poll.Children,

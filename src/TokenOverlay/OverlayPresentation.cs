@@ -54,6 +54,11 @@ internal sealed record OverlayPresentation(
     public string? WorkerProvider { get; init; }
     // The rows are a Paseo agent's sub-agents (models at the left, tokens at the right), not a worker's optional lines.
     public bool ChildRows { get; init; }
+    // Under one more divider, on a Paseo top agent that created agents it later let go: "총합 에이전트 41개 6.0억 토큰" and
+    // per model its agents and tokens (models at the left, '\n' between rows; tokens at the right, the same).
+    public string? TotalLine { get; init; }
+    public string? TotalModels { get; init; }
+    public string? TotalRates { get; init; }
     public IReadOnlyList<HistoryRow> History { get; init; } = [];
     // The table's title and column header (when | tokens | time | rate | model | cache | name). The Ctrl list now fills
     // the table with OpenAI's complimentary tokens instead of the recent turns (OpenAiFreeTokens.cs), under its own words.

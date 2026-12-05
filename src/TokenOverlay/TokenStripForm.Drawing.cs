@@ -239,14 +239,29 @@ internal sealed partial class TokenStripForm
                     DrawRightLine(_presentation.WorkerLine!, workerTop, measured.SubHeight, labelAtLeft: true,
                         valueColor: ValueColorFor(_presentation.Secondary));
                     // Each row: a provider at the left, clipped before the rate drawn at the right of it.
-                    foreach (var (provider, rate) in AutoCapsule.WorkerRows(_presentation))
+                    void Rows((string Left, string Right)[] rows)
                     {
-                        workerTop += measured.SubHeight + measured.LineGap;
-                        var rowLeft = rate.Length > 0 ? DrawRightLine(rate, workerTop, measured.SubHeight) - measured.Gap : content.Right;
-                        if (provider.Length > 0)
-                            TextRenderer.DrawText(graphics, provider, measuredLabel,
-                                new Rectangle(content.Left, workerTop + drop, Math.Max(0, rowLeft - content.Left), measured.SubHeight), _palette.Label,
-                                AutoCapsule.Flags | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                        foreach (var (provider, rate) in rows)
+                        {
+                            workerTop += measured.SubHeight + measured.LineGap;
+                            var rowLeft = rate.Length > 0 ? DrawRightLine(rate, workerTop, measured.SubHeight) - measured.Gap : content.Right;
+                            if (provider.Length > 0)
+                                TextRenderer.DrawText(graphics, provider, measuredLabel,
+                                    new Rectangle(content.Left, workerTop + drop, Math.Max(0, rowLeft - content.Left), measured.SubHeight), _palette.Label,
+                                    AutoCapsule.Flags | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                        }
+                    }
+                    Rows(AutoCapsule.WorkerRows(_presentation));
+                    // A Paseo top agent's total, under one more divider, drawn like the block above it.
+                    if (measured.TotalGap > 0 && _presentation.TotalLine is { } totalLine)
+                    {
+                        var blockBottom = workerTop + measured.SubHeight;
+                        var totalDivider = blockBottom + measured.TotalGap / 2;
+                        graphics.DrawLine(dividerPen, content.Left, totalDivider, content.Right, totalDivider);
+                        workerTop = blockBottom + measured.TotalGap;
+                        DrawRightLine(totalLine, workerTop, measured.SubHeight, labelAtLeft: true,
+                            valueColor: ValueColorFor(_presentation.Secondary));
+                        Rows(AutoCapsule.TotalRows(_presentation));
                     }
                 }
                 // The cache note at the lower left, on the lowest rate line (생성).

@@ -147,6 +147,12 @@ internal static partial class ProbeRunner
             WriteJson(args[1], DockPillsChecks.Run());
             return true;
         }
+        if (args.Count >= 3 && args[0] == "--dock-pills-draft")
+        {
+            PrepareWindowProbeDpiAwareness();
+            WriteJson(args[1], DockPillsChecks.Draft(args[2]));
+            return true;
+        }
         if (args.Count >= 2 && args[0] == "--dock-pills-probe")
         {
             PrepareWindowProbeDpiAwareness();
