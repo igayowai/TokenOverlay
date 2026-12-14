@@ -72,12 +72,15 @@ let pid = 0
 // gets slashes (build 14). Set with the folder at the session's start.
 let sep = '\\'
 
-// Where the overlay meets this mod: %APPDATA%\TokenOverlay\cache-bridge on Windows (APPDATA is set there alone), else
+// Where the overlay meets this mod: %APPDATA%\TokenOverlay\cache-bridge on Windows, else
 // $HOME/Library/Application Support/TokenOverlay/cache-bridge (the Mac overlay's data folder). Empty when neither is
-// known: the mod then does nothing.
+// known: the mod then does nothing. Checks Windows markers alongside APPDATA so a stray APPDATA env var on macOS does
+// not take the Windows/PowerShell branch.
 async function bridgeFolder($: EngineInterface) {
   const appData = await $.env.get('APPDATA')
-  if (appData) {
+  const os = await $.env.get('OS')
+  const winDir = (await $.env.get('SystemRoot')) || (await $.env.get('WINDIR'))
+  if (appData && (os === 'Windows_NT' || Boolean(winDir) || /^[A-Za-z]:\\/.test(appData))) {
     sep = '\\'
     return `${appData}\\TokenOverlay\\cache-bridge`
   }
@@ -151,7 +154,10 @@ async function seed($: EngineInterface) {
   if (kept.lastAt) return
   const tokens = (await $.session.usage()).context.tokens ?? 0
   if (!tokens) return
-  const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${(await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''}${sep}.claude`
+  const userHome = sep === '\\'
+    ? (await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || ''
+    : (await $.env.get('HOME')) || ''
+  const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || `${userHome}${sep}.claude`
   const projects = `${config}${sep}projects`
   if (!(await $.fs.exists(projects))) return
   for (const dir of await $.fs.list(projects)) {

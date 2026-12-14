@@ -84,8 +84,30 @@ internal static class OpenAiFreeChecks
         Check(goFailed.Title == "OpenCode Go · 키가 맞지 않음" && goFailed.Rows.Count == 3 && goFailed.Rows.All(row => row.Tokens == "—"),
             "OpenCode Go without numbers: the title says why and the rows show dashes");
         Check(OpenCodeGoMonitor.Parse("""{"type":"error","error":{"type":"AuthError"}}""") is null
-            && OpenCodeGoMonitor.Parse("""{"usage":{}}""") is null,
-            "an answer without the windows is not read as numbers");
+            && OpenCodeGoMonitor.Parse("""{"usage":{}}""") is null
+            && OpenCodeGoMonitor.Parse("[]") is null
+            && OpenCodeGoMonitor.Parse("null") is null
+            && OpenCodeGoMonitor.Parse("""{"usage":{"monthly":{"percent":"50"}}}""") is null,
+            "an answer without valid object windows is not read as numbers");
+        using (var goMon = new OpenCodeGoMonitor(Path.Combine(directory, "no-key.dpapi")))
+        {
+            goMon.ApplyResponse(System.Net.HttpStatusCode.OK, go, null, now);
+            Check(goMon.Month is { Percent: 100 }, "OpenCode Go: 200 populates Month");
+            goMon.ApplyResponse(System.Net.HttpStatusCode.TooManyRequests, null, null, now);
+            Check(goMon.Month is { Percent: 100 } && goMon.NextAllowed == now + TimeSpan.FromMinutes(5),
+                "OpenCode Go: 429 defaults to 5 min backoff and keeps last Month");
+            goMon.ApplyResponse(System.Net.HttpStatusCode.TooManyRequests, null,
+                new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(10)), now);
+            Check(goMon.NextAllowed == now + TimeSpan.FromMinutes(1), "OpenCode Go: 429 clamps short Retry-After to 1 min");
+            goMon.ApplyResponse(System.Net.HttpStatusCode.TooManyRequests, null,
+                new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromHours(2)), now);
+            Check(goMon.NextAllowed == now + TimeSpan.FromMinutes(15), "OpenCode Go: 429 clamps long Retry-After to 15 min");
+            goMon.ApplyResponse(System.Net.HttpStatusCode.Unauthorized, null, null, now);
+            Check(goMon.Month is null, "OpenCode Go: 401 clears stale Month so dock pill falls back");
+            goMon.ApplyResponse(System.Net.HttpStatusCode.OK, go, null, now);
+            goMon.ApplyResponse(System.Net.HttpStatusCode.Forbidden, null, null, now);
+            Check(goMon.Month is null, "OpenCode Go: 403 clears stale Month so dock pill falls back");
+        }
         Check(OpenCodeGoMonitor.Until(TimeSpan.FromMinutes(39.2)) == "40분" && OpenCodeGoMonitor.Until(TimeSpan.Zero) == "곧",
             "under an hour in minutes, rounded up");
 
@@ -108,15 +130,45 @@ internal static class OpenAiFreeChecks
             && AnthropicCreditMonitor.ApiOrganization("""[{"uuid":"11111111-1111-1111-1111-111111111111","capabilities":["claude_max","chat"]},{"uuid":"22222222-2222-2222-2222-222222222222","capabilities":["api","api_individual"]}]""") == "22222222-2222-2222-2222-222222222222",
             "an unknown answer is not numbers; the billed organization is the one with the api capability");
 
-        // The open list, in place of the recent turns, over the weekly line (drawn for review).
+        // The open list: Claude replaces recent turns with Go tables, while non-Claude apps keep recent turns below Go.
         var basePresentation = TurnPresentation.Create(null);
         var turns = basePresentation with { History = [new HistoryRow("1턴 전", "1k", "1초", "1", "1")] };
-        Check(OverlayContext.WithTables(turns, [], null) is { History.Count: 1, GoTables.Count: 0, HasTable: true }
-            && OverlayContext.WithTables(turns, [goTable], creditLeft) is { History.Count: 0, GoTables.Count: 1 },
-            "without the Go key the recent turns stay; with it Go's table takes their place");
+        var claudeTurns = turns with { App = HostApp.Claude };
+        Check(OverlayContext.WithTables(claudeTurns, [], null) is { History.Count: 1, GoTables.Count: 0, HasTable: true }
+            && OverlayContext.WithTables(claudeTurns, [goTable], creditLeft) is { History.Count: 0, GoTables.Count: 1 },
+            "Claude: without Go keys recent turns stay; with Go keys Go tables take their place");
+        HostApp[] nonClaudeApps = [HostApp.Codex, HostApp.OpenCode, HostApp.DeepSeekHarness, HostApp.Antigravity, HostApp.Paseo];
+        Check(nonClaudeApps.All(app =>
+                OverlayContext.WithTables(turns with { App = app }, [goTable], creditLeft) is { History.Count: 1, GoTables.Count: 1, HasTable: true }
+                && OverlayContext.WithTables(basePresentation with { App = app, History = [] }, [goTable], creditLeft) is { History.Count: 0, GoTables.Count: 1 }),
+            "non-Claude apps keep recent turns alongside Go tables, and empty history stays empty");
         var goSecond = OpenCodeGoMonitor.Build(windows, now, null, "OpenCode Go 2");
         Check(goSecond.Title == "OpenCode Go 2 · 00:30 조회", "the second Go account's table is titled with its number");
         var goThird = OpenCodeGoMonitor.Build(windows, now, null, "OpenCode Go 3");
+
+        // Row and order math: Go tables sit above recent turns; turns-only has no Go offset or extra section title.
+        var stackedOne = OverlayContext.WithTables(turns with { App = HostApp.Codex }, [goTable], creditLeft);
+        Check(!stackedOne.GoTitle(0) && stackedOne.GoTop(0) == 0 && stackedOne is { GoRows: 4, TurnTitle: true, TurnTop: 5, TurnRows: 2, TableRows: 7 }
+            && stackedOne.Tables.Count == 2 && ReferenceEquals(stackedOne.Tables[0].Header, goTable.Header)
+            && ReferenceEquals(stackedOne.Tables[1].Header, stackedOne.HistoryHeader),
+            "1 Go (3 rows) + 1 turn: Go takes rows 0..3, recent turns title row 4, turns table rows 5..6, Tables ordered Go then History");
+        var fiveTurns = Enumerable.Range(1, 5).Select(i => new HistoryRow($"{i}턴 전", "1k", "1초", "1", "1")).ToArray();
+        var stackedThree = basePresentation with
+        {
+            App = HostApp.OpenCode,
+            History = fiveTurns,
+            GoTables = [goThird, goSecond, goTable],
+            HistoryFooter = "이번주 17(토)~ · PC 35% · 다른 곳 0% · 계정 35%\n초기화 11-14 (토) 20:00 · 2일 18시간 남음",
+            CreditLeft = creditLeft,
+        };
+        Check(!stackedThree.GoTitle(0) && stackedThree.GoTitle(1) && stackedThree.GoTitle(2)
+            && stackedThree.GoTop(0) == 0 && stackedThree.GoTop(1) == 5 && stackedThree.GoTop(2) == 10
+            && stackedThree is { GoRows: 14, TurnTitle: true, TurnTop: 15, TurnRows: 6, TableRows: 21, HistoryPanelRows: 25 }
+            && stackedThree.Tables.Count == 4 && ReferenceEquals(stackedThree.Tables[0].Header, goThird.Header)
+            && ReferenceEquals(stackedThree.Tables[3].Header, stackedThree.HistoryHeader),
+            "3 Go (3 rows each) + 5 turns + weekly footer: Go rows 0..13, recent turns 14..20, footer 21..24");
+        Check(turns is { TurnTitle: false, TurnTop: 0, GoRows: 0, TurnRows: 2, TableRows: 2 } && turns.TableRows == turns.TurnRows,
+            "turns only (no Go): no extra turn title, TurnTop 0, GoRows 0, TableRows equals TurnRows");
         CodexWindowInfo Host(uint dpi, int width) => new(new IntPtr(1), new IntRect(0, 0, width, 1200), new IntRect(0, 0, width, 1200), null,
             new IntRect(0, 0, width, 1200), dpi, new WindowChromeMetrics(36, 24, 4, 4, 4));
         foreach (var (name, kind, accounts) in new[] { ("openai-free-light", OverlayThemeKind.Light, 1), ("openai-free-dark", OverlayThemeKind.Dark, 1),

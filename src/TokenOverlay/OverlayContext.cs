@@ -125,11 +125,13 @@ internal sealed partial class OverlayContext : ApplicationContext
         _titles = new ThreadTitleReader(sessionRoot);
         // The CPU line names Codex's work by its thread (2026-11-15); a reader of its own, for the line's timer thread.
         _cpuTop.CodexTitleOf = new ThreadTitleReader(sessionRoot).Read;
+        _cpuTop.PaseoAgentOf = new PaseoAgentTitles().ReadInfo;
         _codexWeekly = new CodexWeeklyMonitor(sessionRoot, _driveLink.Current, _accounts);
         _codexWeekly.Start();
         _openCodeGo.Start();
         _openCodeGo2.Start();
         _openCodeGo3.Start();
+        _silkCompute.Start();
         _anthropicCredits.Start();
         _antigravityCompactor.Enabled = _settings.AntigravityCompactEnabled;
         _antigravityCompactor.Start();
@@ -631,10 +633,11 @@ internal sealed partial class OverlayContext : ApplicationContext
         return _settings.ContextRingEnabled ? shown : shown with { ContextFill = null, RingNote = null, RingNoteAlert = false, RingNoteDone = false };
     }
 
-    // The Ctrl list's table holds OpenCode Go's windows, no longer the recent turns, and the week's reset line the
-    // Anthropic Console's dollars left. OpenAI's complimentary tokens were taken out again (user, 2026-11-12: "openai는
-    // 빼자 저거는 유료청구때문에 못쓰겠다", after a day's limit passed went to the paid tier); OpenAiFreeTokens.cs stays
-    // with its checks, not started. Without a key file its part is left out.
+    // The Ctrl list shows OpenCode Go's windows at the top (replacing recent turns on Claude, and sitting above recent
+    // turns on other apps), and the week's reset line shows Anthropic Console's dollars left. OpenAI's complimentary
+    // tokens were taken out again (user, 2026-11-12: "openai는 빼자 저거는 유료청구때문에 못쓰겠다", after a day's limit
+    // passed went to the paid tier); OpenAiFreeTokens.cs stays with its checks, not started. Without a key file its part
+    // is left out.
     private readonly OpenCodeGoMonitor _openCodeGo = new();
     // Antigravity chats compacted through its own server before Gemini's cache goes cold (AntigravityCompactor.cs).
     private readonly AntigravityCompactor _antigravityCompactor = new();
@@ -644,6 +647,7 @@ internal sealed partial class OverlayContext : ApplicationContext
     private readonly OpenCodeGoMonitor _openCodeGo2 = new(KeyFile.InAppData("opencode-go-key-2.dpapi"), "OpenCode Go 2", "opencode-go-2");
     // The third, above the second (user, 2026-11-15: "오픈코드 계정 3도 만듦 ... 오픈코드2 위에 붙여줘").
     private readonly OpenCodeGoMonitor _openCodeGo3 = new(KeyFile.InAppData("opencode-go-key-3.dpapi"), "OpenCode Go 3", "opencode-go-3");
+    private readonly SilkComputeMonitor _silkCompute = new();
     private readonly AnthropicCreditMonitor _anthropicCredits = new();
 
     private FreeTokenTable[] GoTables() =>
@@ -652,10 +656,10 @@ internal sealed partial class OverlayContext : ApplicationContext
     private OverlayPresentation WithFreeTokens(OverlayPresentation p) =>
         WithTables(p, GoTables(), _anthropicCredits.Left);
 
-    // A PC without the Go key (a friend's) keeps the recent turns, as before (user, 2026-11-13, before 0.10.4: "키
-    // 없으면 최근 턴").
+    // Without the Go key every app keeps the recent turns; with the key, Claude replaces them with Go's tables (its
+    // cache sessions sit below), while non-Claude apps keep recent turns below Go's tables.
     internal static OverlayPresentation WithTables(OverlayPresentation p, IReadOnlyList<FreeTokenTable> go, string? credit) =>
-        p with { History = go.Count == 0 ? p.History : [], GoTables = go, CreditLeft = credit };
+        p with { History = go.Count == 0 || p.App != HostApp.Claude ? p.History : [], GoTables = go, CreditLeft = credit };
 
     // New numbers read since the list was last built: put them in, and lay the open list out again.
     private void RefreshFreeTokens()
@@ -663,10 +667,13 @@ internal sealed partial class OverlayContext : ApplicationContext
         var go = GoTables();
         var credit = _anthropicCredits.Left;
         var shown = _presentation.GoTables;
-        if ((go.Length == 0 || _presentation.History.Count == 0)
+        var restoreClaudeHistory = go.Length == 0 && _presentation.App == HostApp.Claude
+            && _presentation.History.Count == 0 && _lastSnapshot is { App: HostApp.Claude, History.Turns.Count: > 0 };
+        if (!restoreClaudeHistory
+            && (go.Length == 0 || _presentation.App != HostApp.Claude || _presentation.History.Count == 0)
             && go.Length == shown.Count && go.Select((table, i) => table.Same(shown[i])).All(same => same)
             && credit == _presentation.CreditLeft) return;
-        _presentation = WithFreeTokens(_presentation);
+        _presentation = restoreClaudeHistory ? Present(_lastSnapshot) : WithFreeTokens(_presentation);
         _form.SetPresentation(_presentation);
         if (MainListOpen && _currentTarget is not null && _form.Visible) ApplyLayout(_currentTarget);
     }
@@ -949,6 +956,7 @@ internal sealed partial class OverlayContext : ApplicationContext
             _openCodeGo.Dispose();
             _openCodeGo2.Dispose();
             _openCodeGo3.Dispose();
+            _silkCompute.Dispose();
             _anthropicCredits.Dispose();
             _antigravityCompactor.Dispose();
             _paseoCompactor?.Dispose();

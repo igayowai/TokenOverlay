@@ -16,6 +16,9 @@ internal sealed class OpenCodeGoMonitor : IDisposable
 {
     private const string Url = "https://opencode.ai/zen/go/v1/usage";
     private static readonly TimeSpan Every = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan DefaultRateLimitBackoff = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan MinRateLimitBackoff = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan MaxRateLimitBackoff = TimeSpan.FromMinutes(15);
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(15) };
 
@@ -26,6 +29,7 @@ internal sealed class OpenCodeGoMonitor : IDisposable
     private int _busy;
     private volatile FreeTokenTable? _table;
     private Window[]? _last;
+    private DateTimeOffset _nextAllowed;
 
     // A second Go account has its own key file and name (user, 2026-11-14: "오픈코드 계정 2개돼서 api도 2개됐는데"):
     // scripts/save-key.ps1 opencode2 → opencode-go-key-2.dpapi, titled "OpenCode Go 2".
@@ -41,6 +45,7 @@ internal sealed class OpenCodeGoMonitor : IDisposable
     // The monthly window as last read (kept through a failed refresh, like the table), for the dock pills (user,
     // 2026-12-05: "오픈코드는 월간으로 해야할듯" — the pill showed the weekly window before).
     internal Window? Month => Volatile.Read(ref _last)?.FirstOrDefault(w => w.Name == "월간");
+    internal DateTimeOffset NextAllowed => _nextAllowed;
 
     public void Start() => _timer ??= new System.Threading.Timer(_ => Refresh(), null, TimeSpan.FromSeconds(4), Every);
 
@@ -59,45 +64,83 @@ internal sealed class OpenCodeGoMonitor : IDisposable
         try
         {
             var key = _key.Read();
-            if (key is null) { _table = null; _last = null; return; }
+            if (key is null) { _table = null; Volatile.Write(ref _last, null); _nextAllowed = default; return; }
             var now = DateTimeOffset.UtcNow;
+            if (now < _nextAllowed) return;
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, Url);
                 request.Headers.Authorization = new("Bearer", key);
                 using var response = Client.Send(request);
-                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                string? body = null;
+                if (response.IsSuccessStatusCode)
                 {
-                    DiagnosticLog.Info(_log, "usage refused: " + (int)response.StatusCode);
-                    _table = Build(null, now, response.StatusCode == HttpStatusCode.Forbidden ? "구독 확인 안 됨" : "키가 맞지 않음", _name);
-                    return;
+                    using var reader = new StreamReader(response.Content.ReadAsStream());
+                    body = reader.ReadToEnd();
                 }
-                response.EnsureSuccessStatusCode();
-                using var reader = new StreamReader(response.Content.ReadAsStream());
-                _last = Parse(reader.ReadToEnd()) ?? throw new JsonException("unknown shape");
-                _table = Build(_last, now, null, _name);
+                ApplyResponse(response.StatusCode, body, response.Headers.RetryAfter, now);
             }
             catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
             {
                 DiagnosticLog.Info(_log, "usage not read: " + e.GetType().Name);
                 var at = now.ToOffset(TimeSpan.FromHours(9)).ToString("HH:mm", CultureInfo.InvariantCulture);
-                _table = Build(_last, now, (_last is null ? "조회 실패 " : "갱신 실패 ") + at, _name);
+                var last = Volatile.Read(ref _last);
+                _table = Build(last, now, (last is null ? "조회 실패 " : "갱신 실패 ") + at, _name);
             }
         }
         catch (Exception e) { DiagnosticLog.Error(_log, e); }
         finally { Volatile.Write(ref _busy, 0); }
     }
 
+    internal static TimeSpan RateLimitBackoff(System.Net.Http.Headers.RetryConditionHeaderValue? retryAfter, DateTimeOffset now)
+    {
+        TimeSpan? raw = retryAfter?.Delta is { } delta ? delta
+            : retryAfter?.Date is { } date ? date - now
+            : null;
+        if (raw is not { } delay) return DefaultRateLimitBackoff;
+        return delay < MinRateLimitBackoff ? MinRateLimitBackoff
+            : delay > MaxRateLimitBackoff ? MaxRateLimitBackoff
+            : delay;
+    }
+
+    internal void ApplyResponse(HttpStatusCode status, string? body, System.Net.Http.Headers.RetryConditionHeaderValue? retryAfter, DateTimeOffset now)
+    {
+        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            DiagnosticLog.Info(_log, "usage refused: " + (int)status);
+            Volatile.Write(ref _last, null);
+            _table = Build(null, now, status == HttpStatusCode.Forbidden ? "구독 확인 안 됨" : "키가 맞지 않음", _name);
+            return;
+        }
+        if (status == HttpStatusCode.TooManyRequests)
+        {
+            var wait = RateLimitBackoff(retryAfter, now);
+            _nextAllowed = now + wait;
+            DiagnosticLog.Info(_log, $"usage rate limited: 429 (backoff {wait.TotalMinutes:0.#} min)");
+            var at = now.ToOffset(TimeSpan.FromHours(9)).ToString("HH:mm", CultureInfo.InvariantCulture);
+            var last = Volatile.Read(ref _last);
+            _table = Build(last, now, (last is null ? "조회 제한 " : "갱신 제한 ") + at, _name);
+            return;
+        }
+        if ((int)status is < 200 or >= 300)
+            throw new HttpRequestException("HTTP " + (int)status, null, status);
+        var parsed = Parse(body ?? "") ?? throw new JsonException("unknown shape");
+        Volatile.Write(ref _last, parsed);
+        _nextAllowed = default;
+        _table = Build(parsed, now, null, _name);
+    }
+
     // The three windows in order; null when the answer has none of them.
     internal static Window[]? Parse(string json)
     {
         using var doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return null;
+        if (doc.RootElement.ValueKind != JsonValueKind.Object
+            || !doc.RootElement.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return null;
         var windows = new List<Window>();
         foreach (var (field, name, _) in Windows)
         {
             if (!usage.TryGetProperty(field, out var w) || w.ValueKind != JsonValueKind.Object
-                || !w.TryGetProperty("percent", out var p) || !p.TryGetDouble(out var percent)) continue;
+                || !w.TryGetProperty("percent", out var p) || p.ValueKind != JsonValueKind.Number || !p.TryGetDouble(out var percent)) continue;
             var reached = w.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.String && s.GetString() != "ok";
             DateTimeOffset? resets = w.TryGetProperty("resetsAt", out var r) && r.ValueKind == JsonValueKind.String
                 && DateTimeOffset.TryParse(r.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at : null;

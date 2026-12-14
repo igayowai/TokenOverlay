@@ -444,7 +444,6 @@ internal sealed class TurnStatisticsReader
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException or OverflowException)
         {
             _parseFailure = true;
-            _appliedFast = null;
             if (_active is not null) _active.Problem = "손상된 기록 포함";
         }
     }
@@ -462,8 +461,11 @@ internal sealed class TurnStatisticsReader
         !CaughtUp ? [] : _order.Where(t => t.Closed && !IsEmptyAbort(t)).Reverse().Take(count)
             .Select(t => (Describe(t, false), (IReadOnlyList<CountedResponse>)t.Responses.ToArray())).ToArray();
 
-    private static bool IsEmptyAbort(Turn t) => t.State == "중단" && t.Problem is null
-        && (t.End is null || t.Baseline is null || (t.End.Output == t.Baseline.Output && t.End.Input == t.Baseline.Input));
+    private static bool IsEmptyAbort(Turn t) => t.State == "중단"
+        && (t.Problem is null || t.Problem == "유효한 소요 시간 없음")
+        && t.Responses.Count == 0
+        && (t.End is null || t.Baseline is null
+            || (t.End.Output == t.Baseline.Output && t.End.Input == t.Baseline.Input && t.End.Cached == t.Baseline.Cached));
 
     private static TurnStatistics Describe(Turn t, bool running)
     {

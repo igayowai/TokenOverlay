@@ -131,15 +131,21 @@ internal sealed class ClaudeTurnReader
 
             if (type == "system")
             {
+                var subtype = Text(root, "subtype");
                 // The compaction request itself is not logged; until the next request the old context size is stale.
-                if (Text(root, "subtype") == "compact_boundary")
+                if (subtype == "compact_boundary")
                 {
                     _compacted = true; _lastContext = 0;
                     _summary = root.TryGetProperty("compactMetadata", out var meta) && meta.ValueKind == JsonValueKind.Object
                         ? Number(meta, "postTokens") ?? 0 : 0;
                     return;
                 }
-                if (Text(root, "subtype") == "turn_duration" && _active is { Done: false, Messages.Count: > 0 } open)
+                if (subtype == "local_command" && _active is { Done: false, Messages.Count: 0 } localOpen)
+                {
+                    localOpen.Done = true; localOpen.State = "완료";
+                    return;
+                }
+                if (subtype == "turn_duration" && _active is { Done: false, Messages.Count: > 0 } open)
                 {
                     open.Done = true; open.State = "완료";
                 }
@@ -251,7 +257,7 @@ internal sealed class ClaudeTurnReader
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException or OverflowException)
         {
-            if (_active is not null) _active.Problem = "손상된 기록 포함";
+            if (_active is { Done: false }) _active.Problem = "손상된 기록 포함";
         }
     }
 

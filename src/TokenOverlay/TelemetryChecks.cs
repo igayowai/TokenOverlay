@@ -501,6 +501,46 @@ internal static class TelemetryChecks
         Check(Env(legacy).Count == 11 && !Env(legacy).ContainsKey("OTEL_EXPORTER_OTLP_ENDPOINT") && Env(legacy)["OTEL_LOG_USER_PROMPTS"] == "0",
             "without a record only this receiver's endpoint is removed; other keys are not guessed at");
         Check(TelemetrySetup.SetClaude(legacy, endpoint, false) == TelemetryLinkState.Off && Env(legacy).Count == 11, "disconnecting again changes nothing");
+        // ----- TelemetryStore regression: Export keeps Dirty, SaveTo failure preserves Dirty and cleans up only its own temp file.
+        {
+            var tmpDir = Path.Combine(Path.GetTempPath(), "tokenoverlay-tel-reg-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                var failing = new TelemetryStore();
+                failing.Ingest(Spans(ClaudeRequest("req_fail_dirty", 1200, ttft: 200)));
+                Check(failing.Dirty, "telemetry store: ingest marks store dirty");
+                var exported = failing.Export();
+                Check(exported.Contains("req_fail_dirty") && failing.Dirty,
+                    "telemetry store: Export() does not clear Dirty before disk write succeeds");
+
+                var blockingDir = Path.Combine(tmpDir, "blocked-cache.json");
+                Directory.CreateDirectory(blockingDir);
+                var unrelatedTemp = blockingDir + ".keep.tmp";
+                File.WriteAllText(unrelatedTemp, "keep");
+                var threw = false;
+                try { failing.SaveTo(blockingDir); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { threw = true; }
+                var leftoverTemps = Directory.GetFiles(tmpDir, "blocked-cache.json.*.tmp");
+                Check(threw && failing.Dirty && Directory.Exists(blockingDir)
+                    && leftoverTemps.SequenceEqual([unrelatedTemp]) && File.ReadAllText(unrelatedTemp) == "keep",
+                    "telemetry store: SaveTo failure keeps Dirty true, cleans up its own unique temp file, and spares unrelated files");
+
+                var goodCache = Path.Combine(tmpDir, "good-cache.json");
+                failing.SaveTo(goodCache);
+                var reloadedStore = new TelemetryStore();
+                Check(!failing.Dirty && reloadedStore.LoadFrom(goodCache)
+                    && reloadedStore.ClaudeTurn(["req_fail_dirty"]) is { Seconds: 1.2, PureSeconds: 1.0 },
+                    "telemetry store: subsequent SaveTo succeeds, clears Dirty, and persists data");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
         return new { Passed = results.Count, Checks = results };
     }
 }

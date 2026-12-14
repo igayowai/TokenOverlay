@@ -237,7 +237,7 @@ internal sealed partial class OverlayContext
         // A click redraws the strip at once and leaves the submenu open, so several can be switched in a row.
         var dockPillsItem = new ToolStripMenuItem("도크 한도 알약");
         var dockPillsAll = new ToolStripMenuItem("알약 보이기") { Checked = _settings.DockPillsEnabled,
-            ToolTipText = "PowerToys 도크 왼쪽 빈 곳에 쓴 한도 %: Antigravity(Gemini) 5시간·주간, Codex·Claude 주간, OpenCode 월간 · 쓴 만큼 색이 참 (초록 50% 아래, 노랑 80% 아래, 빨강 그 위)" };
+            ToolTipText = "PowerToys 도크 왼쪽 빈 곳에 쓴 한도 %와 잔액: Antigravity(Gemini) 5시간·주간, Codex·Claude 주간, OpenCode 월간, Silk Compute 잔액 · 한도는 쓴 만큼 색이 참 (초록 50% 아래, 노랑 80% 아래, 빨강 그 위)" };
         void DockPillsChanged(string what)
         {
             if (!_settings.TrySave(_settingsPath)) NotifySaveFailure("도크 한도 알약 설정을 저장하지 못했음.");
@@ -252,15 +252,21 @@ internal sealed partial class OverlayContext
         };
         dockPillsItem.DropDownItems.Add(dockPillsAll);
         dockPillsItem.DropDownItems.Add(new ToolStripSeparator());
-        foreach (var (app, name) in new[] { (HostApp.Antigravity, "Antigravity (5시간·주간)"), (HostApp.Codex, "Codex (주간)"),
-                     (HostApp.Claude, "Claude (주간)"), (HostApp.OpenCode, "OpenCode (월간)") })
+        foreach (var (service, name) in new[]
         {
-            var item = new ToolStripMenuItem(name) { Checked = _settings.DockPillShown(app) };
+            (PillService.Antigravity, "Antigravity (5시간·주간)"),
+            (PillService.Codex, "Codex (주간)"),
+            (PillService.Claude, "Claude (주간)"),
+            (PillService.OpenCode, "OpenCode (월간)"),
+            (PillService.SilkCompute, "Silk Compute (잔액)")
+        })
+        {
+            var item = new ToolStripMenuItem(name) { Checked = _settings.DockPillShown(service) };
             item.Click += (_, _) =>
             {
-                _settings.SetDockPillShown(app, !_settings.DockPillShown(app));
-                item.Checked = _settings.DockPillShown(app);
-                DockPillsChanged($"{app} {(item.Checked ? "on" : "off")}");
+                _settings.SetDockPillShown(service, !_settings.DockPillShown(service));
+                item.Checked = _settings.DockPillShown(service);
+                DockPillsChanged($"{service} {(item.Checked ? "on" : "off")}");
             };
             dockPillsItem.DropDownItems.Add(item);
         }
@@ -269,6 +275,62 @@ internal sealed partial class OverlayContext
             if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true;
         };
         settingsMenu.DropDownItems.Add(dockPillsItem);
+
+        // Silk Compute prepaid credit balance & API key management (SilkCompute.cs).
+        var silkMenu = new ToolStripMenuItem("Silk Compute");
+        var silkStatusItem = new ToolStripMenuItem("") { Enabled = false };
+        var silkPlanItem = new ToolStripMenuItem("") { Enabled = false, Visible = false };
+        var silkSaveKeyItem = new ToolStripMenuItem("API 키 저장…");
+        var silkDeleteKeyItem = new ToolStripMenuItem("저장한 API 키 지우기");
+        void RefreshSilkComputeMenu()
+        {
+            var (primary, secondary) = SilkComputeMonitor.MenuStatusLines(_silkCompute.Current);
+            silkStatusItem.Text = primary;
+            silkPlanItem.Text = secondary ?? "";
+            silkPlanItem.Visible = secondary is not null;
+            var hasManual = _silkCompute.HasManualKey;
+            silkSaveKeyItem.Text = hasManual ? "API 키 변경…" : "API 키 저장…";
+            silkDeleteKeyItem.Visible = hasManual;
+            silkDeleteKeyItem.Enabled = hasManual;
+        }
+        silkSaveKeyItem.Click += (_, _) =>
+        {
+            var key = PromptSilkComputeKey(_silkCompute.HasManualKey);
+            if (key is null) return;
+            try
+            {
+                if (_silkCompute.SaveManualKey(key))
+                {
+                    RefreshSilkComputeMenu();
+                    UpdateDockPills();
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            {
+                NotifySaveFailure("Silk Compute API 키를 저장하지 못했음: " + e.Message);
+            }
+        };
+        silkDeleteKeyItem.Click += (_, _) =>
+        {
+            try
+            {
+                _silkCompute.DeleteManualKey();
+                RefreshSilkComputeMenu();
+                UpdateDockPills();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                NotifySaveFailure("저장한 Silk Compute API 키를 지우지 못했음: " + e.Message);
+            }
+        };
+        menu.Opening += (_, _) => RefreshSilkComputeMenu();
+        RefreshSilkComputeMenu();
+        silkMenu.DropDownItems.Add(silkStatusItem);
+        silkMenu.DropDownItems.Add(silkPlanItem);
+        silkMenu.DropDownItems.Add(new ToolStripSeparator());
+        silkMenu.DropDownItems.Add(silkSaveKeyItem);
+        silkMenu.DropDownItems.Add(silkDeleteKeyItem);
+        settingsMenu.DropDownItems.Add(silkMenu);
 
         // Model-rate telemetry is always on while the overlay runs: there is no off switch, the item shows each
         // app's state and a click connects again. Disconnecting is only offered together with quitting (below).
@@ -515,6 +577,64 @@ internal sealed partial class OverlayContext
         {
             pair.Value.Checked = !_settings.ManualPlacementEnabled
                 && pair.Key.Mode == _settings.AnchorFor(pair.Key.App);
+        }
+    }
+
+    private static string? PromptSilkComputeKey(bool replacing)
+    {
+        using var form = new Form
+        {
+            Text = replacing ? "Silk Compute API 키 변경" : "Silk Compute API 키 저장",
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterScreen,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false,
+            TopMost = true,
+            AutoScaleMode = AutoScaleMode.Dpi,
+            Font = SystemFonts.MessageBoxFont ?? Control.DefaultFont,
+            ClientSize = new Size(400, 134)
+        };
+        var label = new Label
+        {
+            Text = "Silk Compute API 키를 입력하세요.\n현재 Windows 계정에만 암호화(DPAPI)되어 저장됩니다.",
+            Left = 12,
+            Top = 12,
+            Width = 376,
+            Height = 36,
+            AutoSize = false
+        };
+        var box = new TextBox
+        {
+            Left = 12,
+            Top = 54,
+            Width = 376,
+            UseSystemPasswordChar = true
+        };
+        var ok = new Button { Text = "저장", DialogResult = DialogResult.OK, Left = 232, Top = 92, Width = 75 };
+        var cancel = new Button { Text = "취소", DialogResult = DialogResult.Cancel, Left = 313, Top = 92, Width = 75 };
+        form.Controls.AddRange([label, box, ok, cancel]);
+        form.AcceptButton = ok;
+        form.CancelButton = cancel;
+        form.Shown += (_, _) => { form.Activate(); box.Focus(); };
+        form.FormClosing += (_, e) =>
+        {
+            if (form.DialogResult != DialogResult.OK) return;
+            var trimmed = box.Text.Trim();
+            if (SilkComputeMonitor.LooksLikeKey(trimmed)) return;
+            e.Cancel = true;
+            MessageBox.Show(form, "유효한 Silk Compute API 키를 입력해 주세요.\n(공백·줄바꿈·따옴표·역슬래시 없이 10~500자)",
+                "Silk Compute", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            box.Focus();
+            box.SelectAll();
+        };
+        try
+        {
+            return form.ShowDialog() == DialogResult.OK ? box.Text.Trim() : null;
+        }
+        finally
+        {
+            box.Clear();
         }
     }
 

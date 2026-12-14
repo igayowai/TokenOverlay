@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace TokenOverlay;
 
@@ -121,4 +123,124 @@ internal sealed class CpuUsage : IDisposable
         if (!GlobalMemoryStatusEx(ref status) || status.TotalPhys == 0) return null;
         return Math.Clamp(1 - (double)status.AvailPhys / status.TotalPhys, 0, 1);
     }
+
+    internal static ulong TotalPhysicalMemory()
+    {
+        var status = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
+        return GlobalMemoryStatusEx(ref status) ? status.TotalPhys : 0;
+    }
+}
+
+// Hardware spec captions shown under the three meter bars (CPU model, RAM capacity, GPU).
+internal static class MeterHardware
+{
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetPhysicallyInstalledSystemMemory(out ulong totalMemoryInKilobytes);
+
+    private static readonly Lazy<string[]> _labels = new(() =>
+    [
+        CpuShortName(ReadCpuBrand()) ?? "CPU",
+        RamCapacityLabel(ReadTotalMemoryBytes()) ?? "RAM",
+        "GPU"
+    ]);
+
+    internal static string[] Labels => _labels.Value;
+
+    internal static string? CpuShortName(string? brand)
+    {
+        if (brand is null) return null;
+        var cleaned = TrimBrand(brand);
+        if (cleaned.Length == 0) return null;
+
+        // Strip trademark/registered symbols and trailing frequency (`@ 3.40GHz`).
+        cleaned = Regex.Replace(cleaned, @"(?i)\((?:R|TM)\)|[®™]", "");
+        cleaned = Regex.Replace(cleaned, @"\s*@.*$", "");
+        // Strip generic processor/core-count noise.
+        cleaned = Regex.Replace(cleaned, @"(?i)\b\d+-Core\b|\bCPU\b|\bProcessor\b", "");
+        cleaned = CollapseSpaces(cleaned);
+        if (cleaned.Length == 0) return null;
+
+        // Apple Silicon: "Apple M4 Pro" -> "M4 Pro", "Apple M6" -> "M6".
+        if (cleaned.StartsWith("Apple ", StringComparison.OrdinalIgnoreCase))
+        {
+            var stripped = cleaned[6..].Trim();
+            return stripped.Length == 0 ? null : stripped;
+        }
+
+        // Intel Core Ultra: "Intel Core Ultra 9 285K" -> "Ultra 9".
+        if (FirstMatch(cleaned, @"(?i)\bCore\s+(Ultra\s+\d+)\b") is { } ultra)
+            return CollapseSpaces(ultra);
+
+        // Intel Core i-series: "Intel Core i7-13700K" -> "i7-13700K".
+        if (FirstMatch(cleaned, @"(?i)\bCore\s+(i[3579]-[A-Za-z0-9]+)\b") is { } coreI)
+            return coreI;
+
+        // AMD Ryzen: "AMD Ryzen 9 9950X" -> "9950X", "AMD Ryzen 7 PRO 7840U" -> "7840U",
+        // "AMD Ryzen AI 9 HX 370" -> "HX 370", "AMD Ryzen AI 9 HX PRO 375" -> "HX 375".
+        if (FirstRyzenAi(cleaned) is { } ryzenAi)
+            return ryzenAi;
+        if (FirstMatch(cleaned, @"(?i)\bRyzen\s+(?:(?:PRO\s+)?[3579](?:\s+PRO)?|Threadripper(?:\s+PRO)?)\s+([A-Za-z0-9]*\d[A-Za-z0-9]*)\b") is { } ryzen)
+            return ryzen;
+
+        return cleaned;
+    }
+
+    internal static string? RamCapacityLabel(ulong bytes)
+    {
+        if (bytes == 0) return null;
+        var gb = (long)Math.Round(bytes / 1_073_741_824.0, MidpointRounding.AwayFromZero);
+        if (gb <= 0) return null;
+        return gb >= 1024 && gb % 1024 == 0 ? $"{gb / 1024}TB" : $"{gb}GB";
+    }
+
+    internal static string? ReadCpuBrand()
+    {
+        try
+        {
+            var raw = Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", null) as string;
+            if (raw is null) return null;
+            var trimmed = TrimBrand(raw);
+            return trimmed.Length == 0 ? null : trimmed;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static ulong ReadTotalMemoryBytes()
+    {
+        try
+        {
+            if (GetPhysicallyInstalledSystemMemory(out var kb) && kb > 0 && kb <= ulong.MaxValue / 1024)
+                return kb * 1024UL;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
+        return CpuUsage.TotalPhysicalMemory();
+    }
+
+    private static string TrimBrand(string text)
+    {
+        var start = 0;
+        var end = text.Length - 1;
+        while (start <= end && (char.IsWhiteSpace(text[start]) || text[start] == '\0')) start++;
+        while (end >= start && (char.IsWhiteSpace(text[end]) || text[end] == '\0')) end--;
+        return start > end ? "" : text[start..(end + 1)];
+    }
+
+    private static string? FirstMatch(string input, string pattern)
+    {
+        var match = Regex.Match(input, pattern);
+        return match.Success && match.Groups.Count > 1 && match.Groups[1].Success ? match.Groups[1].Value : null;
+    }
+
+    private static string? FirstRyzenAi(string input)
+    {
+        var match = Regex.Match(input, @"(?i)\bRyzen\s+AI\s+(?:(?:Max\+?\s+)?(?:PRO\s+)?(?:[3579]\s+)?(?:PRO\s+)?)(?:(HX)\s+)?(?:PRO\s+)?([A-Za-z0-9]*\d[A-Za-z0-9]*)\b");
+        if (!match.Success || match.Groups.Count <= 2 || !match.Groups[2].Success) return null;
+        var model = match.Groups[2].Value;
+        return match.Groups[1].Success ? $"{match.Groups[1].Value} {model}" : model;
+    }
+
+    private static string CollapseSpaces(string text) => Regex.Replace(text.Trim(), @"\s+", " ");
 }

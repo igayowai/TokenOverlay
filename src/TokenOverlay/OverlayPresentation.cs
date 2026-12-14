@@ -60,8 +60,7 @@ internal sealed record OverlayPresentation(
     public string? TotalModels { get; init; }
     public string? TotalRates { get; init; }
     public IReadOnlyList<HistoryRow> History { get; init; } = [];
-    // The table's title and column header (when | tokens | time | rate | model | cache | name). The Ctrl list now fills
-    // the table with OpenAI's complimentary tokens instead of the recent turns (OpenAiFreeTokens.cs), under its own words.
+    // The recent-turn table's title and column header (when | tokens | time | rate | model | cache | name).
     public string HistoryTitle { get; init; } = "최근 턴";
     public IReadOnlyList<string> HistoryHeader { get; init; } = TurnHeader;
     internal static readonly string[] TurnHeader = ["", "소모", "시간", "전체", "모델", "캐시", "모델명"];
@@ -70,23 +69,25 @@ internal sealed record OverlayPresentation(
     // The footer may hold several lines, one panel row each.
     public IReadOnlyList<string> HistoryFooterLines =>
         HistoryFooter is { Length: > 0 } footer ? footer.Split('\n') : [];
-    // Top to bottom: OpenAI, then OpenCode Go (user, 2026-11-12: "위에서부터 openai opencode 엔트로픽"; Anthropic then
-    // went to the reset line instead of a table). The
-    // first table's title is the panel's; each one under another gets a title row of its own.
     // OpenCode Go's three windows, a table of the same columns per account (OpenCodeGo.cs), top first: the second
     // account above the first (user, 2026-11-14: "새 api 추가할테니까 ctrl 표 위에다가 그 계정도 붙여줘"), the
-    // third above the second (2026-11-15). Empty without a key.
+    // third above the second (2026-11-15). Empty without a key. Go tables always sit above recent turns when both are shown.
     public IReadOnlyList<FreeTokenTable> GoTables { get; init; } = [];
-    // Go table i gets a title row of its own when a table is above it; the first one under nothing takes the panel's.
-    public bool GoTitle(int index) => index > 0 || History.Count > 0;
+    // Go table i gets a title row of its own when another Go table is above it; the first one takes the panel's header.
+    public bool GoTitle(int index) => index > 0;
     // The row of Go table i's column header.
     public int GoTop(int index)
     {
-        var row = TurnRows;
+        var row = 0;
         for (var i = 0; i < index; i++) row += (GoTitle(i) ? 1 : 0) + GoTables[i].Rows.Count + 1;
         return row + (GoTitle(index) ? 1 : 0);
     }
-    public int TableRows => GoTables.Count == 0 ? TurnRows : GoTop(GoTables.Count - 1) + GoTables[^1].Rows.Count + 1;
+    public int GoRows => GoTables.Count == 0 ? 0 : GoTop(GoTables.Count - 1) + GoTables[^1].Rows.Count + 1;
+    // Recent turns sit below Go's tables (under a title row of their own); without Go they take the panel's header.
+    public bool TurnTitle => History.Count > 0 && GoTables.Count > 0;
+    public int TurnTop => GoRows + (TurnTitle ? 1 : 0);
+    public int TurnRows => History.Count > 0 ? History.Count + 1 : 0;
+    public int TableRows => History.Count > 0 ? TurnTop + TurnRows : GoRows;
     public bool HasTable => GoTables.Count > 0 || History.Count > 0;
     // The Anthropic Console's dollars left ("$188.03"), drawn as "API: $188.03" in front of the week's devices
     // (AnthropicCredits.cs).
@@ -94,20 +95,17 @@ internal sealed record OverlayPresentation(
     public string? CreditLeft { get; init; }
     // The tables shown, top first, with their column headers.
     public IReadOnlyList<(IReadOnlyList<string> Header, IReadOnlyList<HistoryRow> Rows)> Tables =>
-        [.. History.Count > 0 ? [(HistoryHeader, History)] : Array.Empty<(IReadOnlyList<string>, IReadOnlyList<HistoryRow>)>(),
-         .. GoTables.Select(g => (g.Header ?? HistoryHeader, g.Rows))];
+        [.. GoTables.Select(g => (g.Header ?? HistoryHeader, g.Rows)),
+         .. History.Count > 0 ? [(HistoryHeader, History)] : Array.Empty<(IReadOnlyList<string>, IReadOnlyList<HistoryRow>)>()];
     // A weekly line takes a second row for its bar, the reset line one for its time line.
-    // Without turns (no chat known yet) there is no column header: the list holds only the footer.
+    // Without Go tables or turns there is no column header: the list holds only sessions and/or the footer.
     public int HistoryPanelRows => SessionsTopRow + SessionRows
         + HistoryFooterLines.Count + HistoryFooterLines.Count(line => WeeklySplit.ParseLine(line) is not null || WeeklySplit.ParseReset(line) is not null);
     public bool HasHistoryPanel => Sessions is not null || HasTable || HistoryFooterLines.Count > 0;
     // Claude in front: the list shows the large Claude sessions whose cache is alive, each with a 핑 button (an empty
     // list says so in one line). Null leaves them out.
     public IReadOnlyList<SessionRow>? Sessions { get; init; }
-    // The recent turns come first, the sessions under them (user, 2026-11-11: "사용량이랑 캐시세션 위에다가 최근턴을 붙여줘").
-    // The turns take their column header and one row each; with turns above them the sessions get a title row of their
-    // own, since the panel's header then names the turns.
-    public int TurnRows => History.Count > 0 ? History.Count + 1 : 0;
+    // Sessions sit under any tables above them, taking a title row of their own when a table occupies the panel's header.
     public bool SessionTitle => Sessions is not null && HasTable;
     public int SessionsTopRow => TableRows + (SessionTitle ? 1 : 0);
     public int SessionRows => Sessions is { } sessions ? Math.Max(1, sessions.Count) : 0;

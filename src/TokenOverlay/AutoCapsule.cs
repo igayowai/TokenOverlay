@@ -1,5 +1,7 @@
 namespace TokenOverlay;
 
+internal sealed record MeasuredWorkerRow(string[] Lines, string Right, int Height);
+
 internal sealed record CapsuleMeasurements(Size Size, int Primary, int Middle, int Secondary, int Gap, int Padding)
 {
     public int Icon { get; init; }
@@ -11,6 +13,7 @@ internal sealed record CapsuleMeasurements(Size Size, int Primary, int Middle, i
     public int CountRight { get; init; }
     // Two-line capsule: height of the main row text and of the smaller line under it (0 = single line).
     public int MainHeight { get; init; }
+    public int LabelHeight { get; init; }
     public int SubHeight { get; init; }
     // Claude's own lines under the main row (1 or 2, each SubHeight tall, LineGap apart).
     public int SubLines { get; init; }
@@ -22,6 +25,8 @@ internal sealed record CapsuleMeasurements(Size Size, int Primary, int Middle, i
     public int ExtraGap { get; init; }
     // Space above the Paseo total block, divider included (0 = none); the block itself is part of ExtraHeight.
     public int TotalGap { get; init; }
+    public IReadOnlyList<MeasuredWorkerRow> WorkerRows { get; init; } = [];
+    public IReadOnlyList<MeasuredWorkerRow> TotalRows { get; init; } = [];
 }
 
 // Measure and paint with identical pixel fonts and GDI flags, independent of the current monitor DC.
@@ -86,24 +91,50 @@ internal static class AutoCapsule
     internal const string MeterNumberSample = "100";
     // Meter bars have Task Manager's tray icon's proportions, 7 wide to 8 tall.
     internal const double MeterAspect = 7 / 8.0;
-    // The meters inside the row (from its top left), CPU, memory and page file: bars side by side with a margin between,
-    // each as tall as the ring less a margin above and below, the first far enough right to clear the row's rounded
-    // corner. `room`: the row's width left of the ring and its lines; where 7 to 8 would not leave room for all three
-    // (96 DPI, 2026-11-07), the bars narrow to fit, never below the widest number.
+    // Meter row vertical padding and caption typography (Draft A parity with macOS MeterRow).
+    internal const int MeterBarTopPaddingDip = 7;
+    internal const int MeterCaptionGapDip = 3;
+    internal const int MeterCaptionBottomPaddingDip = 6;
+    internal const int MeterMinLeftDip = 6;
+    internal const float MeterCaptionFontPoints = 8f;
+    internal static int MeterBarGap(int margin, uint dpi, int scale) =>
+        margin + Math.Max(1, OverlayLayoutCalculator.ScaleOverlayDip(1, dpi, scale));
+    internal static int MeterRightMargin(int margin, int note, int ring, uint dpi, int scale) =>
+        ring == 0 && note == 0
+            ? Math.Max(OverlayLayoutCalculator.ScaleOverlayDip(MeterMinLeftDip, dpi, scale), 2 * margin)
+            : 2 * margin;
+    internal static int MeterRowHeight(int disc, int margin, uint dpi, int scale, int baseGap)
+    {
+        using var font = MeterCaptionFont(dpi, scale);
+        var captionHeight = TextRenderer.MeasureText("32GB", font, Size.Empty, Flags).Height;
+        var top = OverlayLayoutCalculator.ScaleOverlayDip(MeterBarTopPaddingDip, dpi, scale);
+        var gap = OverlayLayoutCalculator.ScaleOverlayDip(MeterCaptionGapDip, dpi, scale);
+        var bottom = OverlayLayoutCalculator.ScaleOverlayDip(MeterCaptionBottomPaddingDip, dpi, scale);
+        var barHeight = disc - 4 * margin;
+        return Math.Max(disc + baseGap, top + barHeight + gap + captionHeight + bottom);
+    }
+    // The meters inside the row (from its top left), CPU, memory and GPU: bars side by side with MeterBarGap between,
+    // each as tall as the ring less a margin above and below, placed at MeterBarTopPaddingDip with spec captions under
+    // them, the first far enough right to clear the row's rounded corner. `room`: the row's width left of the ring and
+    // its lines; where 7 to 8 would not leave room for all three (96 DPI, 2026-11-07), the bars narrow to fit, never
+    // below the widest number.
     internal static Rectangle[] MeterBars(int disc, int margin, int radius, uint dpi, int scale, int room)
     {
         using var font = MeterFont(dpi, scale);
         var number = TextRenderer.MeasureText(MeterNumberSample, font, Size.Empty, Flags).Width;
-        var top = 2 * margin;
+        var top = OverlayLayoutCalculator.ScaleOverlayDip(MeterBarTopPaddingDip, dpi, scale);
         var height = disc - 4 * margin;
+        var gap = MeterBarGap(margin, dpi, scale);
         var clear = top >= radius ? 0 : (int)Math.Ceiling(radius - Math.Sqrt(radius * radius - (radius - top) * (radius - top)));
-        var left = Math.Max(top, clear + margin);
-        var fits = (room - left - 2 * margin - 2 * margin) / 3;
+        var left = Math.Max(OverlayLayoutCalculator.ScaleOverlayDip(MeterMinLeftDip, dpi, scale), Math.Max(2 * margin, clear + margin));
+        var fits = (room - left - 2 * margin - 2 * gap) / 3;
         var width = Math.Max(number + 2 * margin, Math.Min(fits, (int)Math.Round(height * MeterAspect)));
-        return Enumerable.Range(0, 3).Select(i => new Rectangle(left + i * (width + margin), top, width, height)).ToArray();
+        return Enumerable.Range(0, 3).Select(i => new Rectangle(left + i * (width + gap), top, width, height)).ToArray();
     }
     // The share inside a meter's bar.
     public static Font MeterFont(uint dpi, int scale) => PixelFont("Segoe UI Semibold", 11, dpi, scale);
+    // Spec caption centred under a meter's bar.
+    public static Font MeterCaptionFont(uint dpi, int scale) => PixelFont("Segoe UI Semibold", MeterCaptionFontPoints, dpi, scale);
     // The CPU lines over the meters: two lines of small text, with a little room under them for the divider.
     // 10 points, as the labels: 8 and then 9 were asked bigger on 2026-11-09.
     public static Font TopLineFont(uint dpi, int scale) => PixelFont("Segoe UI", 10, dpi, scale);
@@ -143,6 +174,99 @@ internal static class AutoCapsule
         }
         return best;
     }
+    // Comfortable base width (DIP) beyond which a long worker/sub-agent model name wraps onto two lines instead of
+    // stretching the capsule horizontally.
+    internal const int WorkerWrapComfortableWidthDip = 300;
+
+    internal static string[]? SplitTwoLines(string text, Func<string, int> measure, Func<string[], bool>? fits = null)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var trimmed = text.Trim();
+        var elements = System.Globalization.StringInfo.ParseCombiningCharacters(trimmed);
+        if (elements.Length < 2) return null;
+        var full = measure(trimmed);
+
+        string[]? fallback = null;
+        var fallbackMax = int.MaxValue;
+
+        string[]? TryTier(IEnumerable<(string Left, string Right)> candidates)
+        {
+            string[]? best = null;
+            var bestMax = int.MaxValue;
+            var bestLeft = -1;
+            foreach (var (left, right) in candidates)
+            {
+                if (left.Length == 0 || right.Length == 0) continue;
+                var lw = measure(left);
+                var rw = measure(right);
+                var max = Math.Max(lw, rw);
+                if (max < bestMax || (max == bestMax && lw > bestLeft))
+                {
+                    best = [left, right];
+                    bestMax = max;
+                    bestLeft = lw;
+                }
+            }
+            if (best is null || bestMax >= full) return null;
+            if (fits is null || fits(best)) return best;
+            if (bestMax < fallbackMax)
+            {
+                fallback = best;
+                fallbackMax = bestMax;
+            }
+            return null;
+        }
+
+        // Priority 1: space boundaries separating non-empty trimmed left and right substrings.
+        IEnumerable<(string Left, string Right)> SpaceSplits()
+        {
+            for (var i = 0; i < trimmed.Length; i++)
+                if (char.IsWhiteSpace(trimmed[i]))
+                    yield return (trimmed[..i].Trim(), trimmed[(i + 1)..].Trim());
+        }
+        if (TryTier(SpaceSplits()) is { } spaceHit) return spaceHit;
+
+        // Priority 2: '-', '/', '_' boundaries, keeping the separator at the end of line 1.
+        IEnumerable<(string Left, string Right)> SeparatorSplits()
+        {
+            for (var i = 0; i < trimmed.Length - 1; i++)
+                if (trimmed[i] is '-' or '/' or '_')
+                    yield return (trimmed[..(i + 1)], trimmed[(i + 1)..]);
+        }
+        if (TryTier(SeparatorSplits()) is { } sepHit) return sepHit;
+
+        // Priority 3: grapheme-cluster boundary fallback (never splits UTF-16 surrogate pairs or combining marks).
+        IEnumerable<(string Left, string Right)> CharSplits()
+        {
+            for (var k = 1; k < elements.Length; k++)
+            {
+                var i = elements[k];
+                yield return (trimmed[..i], trimmed[i..]);
+            }
+        }
+        return TryTier(CharSplits()) ?? fallback;
+    }
+
+    internal static (MeasuredWorkerRow Row, int Width) LayoutWorkerRow(
+        string left,
+        string right,
+        int wrapLimit,
+        int singleWidth,
+        Func<string[], int> wrappedWidth,
+        int subHeight,
+        int labelHeight,
+        Func<string, int> measureLabel)
+    {
+        if (left.Length > 0 && singleWidth > wrapLimit
+            && SplitTwoLines(left, measureLabel, lines => wrappedWidth(lines) <= wrapLimit) is { } broken)
+        {
+            var rowHeight = Math.Max(subHeight, 2 * labelHeight);
+            var needed = Math.Min(wrappedWidth(broken), wrapLimit);
+            return (new MeasuredWorkerRow(broken, right, rowHeight), needed);
+        }
+        return (new MeasuredWorkerRow(left.Length > 0 ? [left] : [], right, subHeight), singleWidth);
+    }
+
     // The worker's rows under its name: a provider at the left ("" when none) beside a rate or cache line at the
     // right ("" when none), as many rows as the longer list.
     internal static (string Left, string Right)[] WorkerRows(OverlayPresentation p)
@@ -241,6 +365,7 @@ internal static class AutoCapsule
         var secondary = Metric(p.Secondary);
         var gap = ItemGap(m);
         var textHeight = TextRenderer.MeasureText("가Ag", value, Size.Empty, Flags).Height;
+        var labelHeight = TextRenderer.MeasureText("가Ag", label, Size.Empty, Flags).Height;
         var icon = p.App == HostApp.None ? 0 : IconSize(value);
         var dot = p.Running ? Math.Max(4, textHeight / 3) : 0;
         var lead = (icon > 0 ? icon + gap : 0) + (dot > 0 ? dot + m.CompactMetricGap : 0);
@@ -276,35 +401,51 @@ internal static class AutoCapsule
         }
         var extraHeight = 0;
         var totalGap = 0;
+        var measuredWorkers = Array.Empty<MeasuredWorkerRow>();
+        var measuredTotals = Array.Empty<MeasuredWorkerRow>();
         if (subHeight > 0 && !string.IsNullOrEmpty(p.WorkerLine))
         {
+            // Incorporate both worker and total header widths first so wrapLimit knows the full base width.
+            width = Math.Max(width, SubLineWidth(p.WorkerLine, label, value, m.CompactMetricGap) + gap + 2 * m.HorizontalPadding);
+            if (!string.IsNullOrEmpty(p.TotalLine))
+                width = Math.Max(width, SubLineWidth(p.TotalLine, label, value, m.CompactMetricGap) + gap + 2 * m.HorizontalPadding);
+            var wrapLimit = Math.Max(width, OverlayLayoutCalculator.ScaleOverlayDip(WorkerWrapComfortableWidthDip, dpi, scale));
+            int MeasureLabel(string text) => Width(text, label);
+            // A row is drawn leaving a part gap (and a pixel per part) before where it begins.
+            MeasuredWorkerRow[] MeasureRows((string Left, string Right)[] block)
+            {
+                var result = new MeasuredWorkerRow[block.Length];
+                for (var i = 0; i < block.Length; i++)
+                {
+                    var (left, right) = block[i];
+                    var singleWidth = (left.Length > 0 ? Width(left, label) + gap : 0)
+                        + (right.Length > 0 ? SubLineWidth(right, label, value, m.CompactMetricGap) + (left.Length > 0 ? m.CompactMetricGap + 2 : 0) : 0)
+                        + 2 * m.HorizontalPadding;
+                    int WrappedWidth(string[] lines) =>
+                        (lines.Length > 0 ? lines.Max(l => Width(l, label)) + gap : 0)
+                        + (right.Length > 0 ? SubLineWidth(right, label, value, m.CompactMetricGap) + (lines.Length > 0 ? m.CompactMetricGap + 2 : 0) : 0)
+                        + 2 * m.HorizontalPadding;
+                    var (row, needed) = LayoutWorkerRow(left, right, wrapLimit, singleWidth, WrappedWidth, subHeight, labelHeight, MeasureLabel);
+                    width = Math.Max(width, needed);
+                    result[i] = row;
+                }
+                return result;
+            }
             // The worker's name at the left with its rate at the right, then its 모델, 생성 and cache hit lines at the
             // right and its providers at the left, one per row, as many rows as the longer of the two.
-            var rows = WorkerRows(p);
-            extraHeight = (1 + rows.Length) * subHeight + rows.Length * lineGap;
-            width = Math.Max(width, SubLineWidth(p.WorkerLine, label, value, m.CompactMetricGap) + gap + 2 * m.HorizontalPadding);
-            // A row is drawn leaving a part gap (and a pixel per part) before where it begins.
-            void Rows((string Left, string Right)[] block)
-            {
-                foreach (var (left, right) in block)
-                    width = Math.Max(width, (left.Length > 0 ? Width(left, label) + gap : 0)
-                        + (right.Length > 0 ? SubLineWidth(right, label, value, m.CompactMetricGap) + (left.Length > 0 ? m.CompactMetricGap + 2 : 0) : 0)
-                        + 2 * m.HorizontalPadding);
-            }
-            Rows(rows);
+            measuredWorkers = MeasureRows(WorkerRows(p));
+            extraHeight = subHeight + measuredWorkers.Sum(r => lineGap + r.Height);
             // The Paseo total block under its own divider, laid out like the block above it.
             if (!string.IsNullOrEmpty(p.TotalLine))
             {
-                var totals = TotalRows(p);
+                measuredTotals = MeasureRows(TotalRows(p));
                 totalGap = lineGap + DividerSpace(textHeight);
-                extraHeight += totalGap + (1 + totals.Length) * subHeight + totals.Length * lineGap;
-                width = Math.Max(width, SubLineWidth(p.TotalLine, label, value, m.CompactMetricGap) + gap + 2 * m.HorizontalPadding);
-                Rows(totals);
+                extraHeight += totalGap + subHeight + measuredTotals.Sum(r => lineGap + r.Height);
             }
             height += extraHeight + lineGap + DividerSpace(textHeight);
         }
         _lastKey = key;
         return _last = new(new Size(width, height), primary, middle, secondary, gap, m.HorizontalPadding)
-            { ValueGap = ValueGap(m), Icon = icon, Dot = dot, Shift = shift, CountRight = noteCount is null ? 0 : lead + shift + primary, MainHeight = textHeight, SubHeight = subHeight, SubLines = subLines, ExtraHeight = extraHeight, LineGap = subHeight > 0 ? lineGap : 0, ExtraGap = extraHeight > 0 ? lineGap + DividerSpace(textHeight) : 0, TotalGap = totalGap };
+            { ValueGap = ValueGap(m), Icon = icon, Dot = dot, Shift = shift, CountRight = noteCount is null ? 0 : lead + shift + primary, MainHeight = textHeight, LabelHeight = labelHeight, SubHeight = subHeight, SubLines = subLines, ExtraHeight = extraHeight, LineGap = subHeight > 0 ? lineGap : 0, ExtraGap = extraHeight > 0 ? lineGap + DividerSpace(textHeight) : 0, TotalGap = totalGap, WorkerRows = measuredWorkers, TotalRows = measuredTotals };
     }
 }

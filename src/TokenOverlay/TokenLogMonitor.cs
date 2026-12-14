@@ -136,7 +136,8 @@ internal sealed class TokenLogMonitor : IDisposable
                     try
                     {
                         using var document = JsonDocument.Parse(line ?? "");
-                        if (document.RootElement.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object)
+                        if (document.RootElement.ValueKind == JsonValueKind.Object
+                            && document.RootElement.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object)
                         {
                             string? Field(string name) => payload.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
                             originator = Field("originator"); source = Field("source"); version = Field("cli_version");
@@ -369,23 +370,31 @@ internal sealed class TokenLogMonitor : IDisposable
 
             using var document = JsonDocument.Parse(firstLine);
             var root = document.RootElement;
-            if (!root.TryGetProperty("type", out var type) || type.GetString() != "session_meta")
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "session_meta")
             {
                 _rootSessionCache[path] = false;
                 return false;
             }
 
-            if (!root.TryGetProperty("payload", out var payload))
+            if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
             {
                 _rootSessionCache[path] = false;
                 return false;
+            }
+
+            // A monitor for another host's chats (Paseo runs Codex as "codex_cli_rs" with source "cli", "exec", or a subagent object)
+            // takes any valid session_meta object.
+            if (AnyApp)
+            {
+                _rootSessionCache[path] = true;
+                return true;
             }
 
             // Desktop builds name themselves differently ("Codex Desktop", "codex_work_desktop"); the CLI and editor plugins never say desktop.
-            // A monitor for another host's chats (Paseo runs Codex as "codex_cli_rs") takes any app.
-            if (!AnyApp && (!payload.TryGetProperty("originator", out var originator)
+            if (!payload.TryGetProperty("originator", out var originator)
                 || originator.ValueKind != JsonValueKind.String
-                || originator.GetString()?.Contains("desktop", StringComparison.OrdinalIgnoreCase) != true))
+                || originator.GetString()?.Contains("desktop", StringComparison.OrdinalIgnoreCase) != true)
             {
                 _rootSessionCache[path] = false;
                 return false;
@@ -399,7 +408,7 @@ internal sealed class TokenLogMonitor : IDisposable
             _rootSessionCache[path] = isRoot;
             return isRoot;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             // The first line may still be being written; the failure is not cached, the next Changed or full scan retries.
             return false;

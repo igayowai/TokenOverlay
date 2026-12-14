@@ -382,7 +382,7 @@ internal sealed partial class CacheWatch : IDisposable
             var compaction = Outcome(state, bridge, now);
             if (compaction == Compaction.Failed && Retry(id, bridge!, now, bridgeFolder)) compaction = Compaction.Retrying;
             if (left <= 0 && compaction == Compaction.None) continue;
-            var name = Short(titleOf(id) ?? Path.GetFileName(reader.Folder?.TrimEnd('\\', '/')) ?? id[..Math.Min(8, id.Length)]);
+            var name = Short(titleOf(id) ?? FolderName(reader.Folder) ?? id[..Math.Min(8, id.Length)]);
             var partner = bridge?.Fresh(now) == true;
             sessions.Add(new Session(id, name, now.AddMinutes(left), state.LastContext, bridge, partner, compaction));
             if (Due(state, now) is null) continue;
@@ -552,6 +552,15 @@ internal sealed partial class CacheWatch : IDisposable
     internal static double? Due(CacheState? state, DateTimeOffset now) =>
         state is { TtlMinutes: 60, Compacted: false, LastContext: >= LargeContext }
         && CacheStatus.RemainingMinutes(state, now) is double left && left > 0 && left <= WarnMinutes ? left : null;
+
+    internal static string? FolderName(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return null;
+        var trimmed = folder.Trim().TrimEnd('\\', '/');
+        if (trimmed.Length == 0) return null;
+        var name = Path.GetFileName(trimmed);
+        return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
 
     private static string Short(string name) => name.Length <= 24 ? name : name[..23] + "…";
 
