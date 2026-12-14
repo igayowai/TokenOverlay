@@ -107,6 +107,7 @@ internal sealed class OverlaySettings
         public bool? DockPillsCodex { get; set; }
         public bool? DockPillsClaude { get; set; }
         public bool? DockPillsOpenCode { get; set; }
+        public bool? DockPillsSilkCompute { get; set; }
         public int? Theme { get; set; }
         public int? VisibleFields { get; set; }
         public int? CollapsedPrimaryField { get; set; }
@@ -157,25 +158,28 @@ internal sealed class OverlaySettings
     public bool DockPillsCodex { get; set; } = true;
     public bool DockPillsClaude { get; set; } = true;
     public bool DockPillsOpenCode { get; set; } = true;
+    public bool DockPillsSilkCompute { get; set; } = true;
 
-    // Whether a service's pills are shown (the switch above for its app; others always).
-    public bool DockPillShown(HostApp app) => app switch
+    // Whether a service's pills are shown (the switch above for its service; others always).
+    public bool DockPillShown(PillService service) => service switch
     {
-        HostApp.Antigravity => DockPillsAntigravity,
-        HostApp.Codex => DockPillsCodex,
-        HostApp.Claude => DockPillsClaude,
-        HostApp.OpenCode => DockPillsOpenCode,
+        PillService.Antigravity => DockPillsAntigravity,
+        PillService.Codex => DockPillsCodex,
+        PillService.Claude => DockPillsClaude,
+        PillService.OpenCode => DockPillsOpenCode,
+        PillService.SilkCompute => DockPillsSilkCompute,
         _ => true
     };
 
-    public void SetDockPillShown(HostApp app, bool shown)
+    public void SetDockPillShown(PillService service, bool shown)
     {
-        switch (app)
+        switch (service)
         {
-            case HostApp.Antigravity: DockPillsAntigravity = shown; break;
-            case HostApp.Codex: DockPillsCodex = shown; break;
-            case HostApp.Claude: DockPillsClaude = shown; break;
-            case HostApp.OpenCode: DockPillsOpenCode = shown; break;
+            case PillService.Antigravity: DockPillsAntigravity = shown; break;
+            case PillService.Codex: DockPillsCodex = shown; break;
+            case PillService.Claude: DockPillsClaude = shown; break;
+            case PillService.OpenCode: DockPillsOpenCode = shown; break;
+            case PillService.SilkCompute: DockPillsSilkCompute = shown; break;
         }
     }
     // Light or dark: as Windows' app mode (the default), or fixed.
@@ -281,6 +285,7 @@ internal sealed class OverlaySettings
             settings.DockPillsCodex = persisted.DockPillsCodex ?? true;
             settings.DockPillsClaude = persisted.DockPillsClaude ?? true;
             settings.DockPillsOpenCode = persisted.DockPillsOpenCode ?? true;
+            settings.DockPillsSilkCompute = persisted.DockPillsSilkCompute ?? true;
             settings.Theme = persisted.Theme is int theme && Enum.IsDefined((ThemePreference)theme) ? (ThemePreference)theme : ThemePreference.Auto;
             settings.VisibleFields = DisplayFieldRules.SanitizeVisible(
                 (DisplayField)(persisted.VisibleFields ?? (int)DefaultVisibleFields));
@@ -327,6 +332,7 @@ internal sealed class OverlaySettings
             DockPillsCodex = DockPillsCodex,
             DockPillsClaude = DockPillsClaude,
             DockPillsOpenCode = DockPillsOpenCode,
+            DockPillsSilkCompute = DockPillsSilkCompute,
             Theme = (int)Theme,
             VisibleFields = (int)DisplayFieldRules.SanitizeVisible(VisibleFields),
             CollapsedPrimaryField = (int)CollapsedPrimaryField,

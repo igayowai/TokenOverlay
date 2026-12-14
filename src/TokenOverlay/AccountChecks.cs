@@ -181,6 +181,114 @@ internal static class AccountChecks
         Check(codexWeekly.Footer is { } own && own.StartsWith("이번주 ") && own.Split('\n')[0].EndsWith("계정 11%"),
             "accounts: Codex, back on the user's account the week is theirs again");
 
+        // ----- Regressions: blank UUID fallback, B2 account-switch apiSamples isolation, Codex B1 Drive guard.
+        {
+            var tmpDir = Path.Combine(Path.GetTempPath(), "tokenoverlay-acct-reg-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                // AccountProbe: empty or whitespace-only lastKnownAccountUuid falls back to ClaudeCode().
+                var blankCfg = Path.Combine(tmpDir, "config.json");
+                var blankCli = Path.Combine(tmpDir, ".claude.json");
+                var blankAuth = Path.Combine(tmpDir, "auth.json");
+                File.WriteAllText(blankCfg, JsonSerializer.Serialize(new { lastKnownAccountUuid = "" }));
+                File.WriteAllText(blankCli, JsonSerializer.Serialize(new { oauthAccount = new { accountUuid = "cli-fallback", organizationUuid = "org-fb" } }));
+                File.WriteAllText(blankAuth, JsonSerializer.Serialize(new { tokens = new { account_id = "   \t\n " } }));
+                var blankProbe = new AccountProbe(() => [blankCfg], blankCli, blankAuth);
+                Check(blankProbe.ClaudeInUse() == (Key("cli-fallback"), false) && blankProbe.CodexInUse() is null,
+                    "accounts: empty lastKnownAccountUuid falls back to Claude Code and whitespace Codex account_id is ignored");
+                File.WriteAllText(blankCfg, JsonSerializer.Serialize(new { lastKnownAccountUuid = "   \r\n\t " }));
+                File.SetLastWriteTimeUtc(blankCfg, DateTime.UtcNow.AddSeconds(5));
+                Check(blankProbe.ClaudeInUse() == (Key("cli-fallback"), false),
+                    "accounts: whitespace-only lastKnownAccountUuid also falls back to Claude Code");
+
+                // B2: switching own Claude account clears Account A's apiSamples, storedWeeks and Drive file, and persists accountKey.
+                var b2Projects = Path.Combine(tmpDir, "b2-projects");
+                Directory.CreateDirectory(b2Projects);
+                var b2Store = Path.Combine(tmpDir, "b2-weekly-usage.json");
+                var b2History = Path.Combine(tmpDir, "b2-history.json");
+                var b2ShareDir = Path.Combine(tmpDir, "b2-share", "devices");
+                Directory.CreateDirectory(b2ShareDir);
+                File.WriteAllText(b2History, "{\"version\":2,\"samples\":[" + string.Join(",",
+                    Sample(10, "org-a", 10), Sample(1, "org-a", 12), Sample(10, "org-b", 3), Sample(1, "org-b", 5)) + "]}");
+                var b2Book = new AccountBook(null);
+                var acctA = Key("acct-a");
+                var acctB = Key("acct-b");
+                b2Book.Note(Claude, acctA, Key("org-a"));
+                b2Book.Observe(Claude, acctA, T(48));
+                b2Book.Note(Claude, acctB, Key("org-b"));
+                b2Book.Observe(Claude, acctB, T(2));
+                b2Book.Observe(Claude, acctA, T(1));
+                var b2Share = new DriveShare(b2ShareDir, "PC1");
+                var b2Monitor = new WeeklyUsageMonitor(() => [b2History], b2Projects, b2Store,
+                    api: _ => new UsageApiResult(42, "정상", ResetMs: T(-72)),
+                    share: () => b2Share, accounts: b2Book);
+                b2Monitor.Update(now);
+                b2Monitor.Dispose();
+                var savedBeforeSwitch = File.ReadAllText(b2Store);
+                Check(savedBeforeSwitch.Contains($"\"accountKey\":\"{acctA}\"") && b2Monitor.ApiSamples is [{ Percent: 42 }],
+                    "accounts B2: weekly-usage.json persists accountKey and Account A apiSamples");
+
+                // Explicit switch via ResetForAccountSwitch isolates Account A's apiSamples from Account B.
+                b2Book.SetMine(Claude, acctB);
+                b2Book.Observe(Claude, acctB, now.ToUnixTimeMilliseconds());
+                var b2Explicit = new WeeklyUsageMonitor(() => [b2History], b2Projects, b2Store, api: null, share: () => b2Share, accounts: b2Book);
+                b2Explicit.ResetForAccountSwitch(acctB, now);
+                b2Explicit.Update(now.AddSeconds(1));
+                var b2SharedText = File.ReadAllText(Path.Combine(b2ShareDir, "PC1.claude.json"));
+                Check(b2Explicit.ApiSamples.Count == 0 && b2Explicit.LastWindows[^1].Account == 5
+                    && !b2SharedText.Contains(",42]") && File.ReadAllText(b2Store).Contains($"\"accountKey\":\"{acctB}\""),
+                    "accounts B2: explicit ResetForAccountSwitch prevents Account A apiSamples from leaking into Account B or Drive");
+
+                // Automatic switch detection on restart: store holds Account A's accountKey + 42%, book says Mine is Account B.
+                File.WriteAllText(b2Store, savedBeforeSwitch);
+                var b2Auto = new WeeklyUsageMonitor(() => [b2History], b2Projects, b2Store, api: null, share: () => b2Share, accounts: b2Book);
+                b2Auto.Update(now.AddSeconds(2));
+                Check(b2Auto.ApiSamples.Count == 0 && b2Auto.LastWindows[^1].Account == 5
+                    && File.ReadAllText(b2Store).Contains($"\"accountKey\":\"{acctB}\""),
+                    "accounts B2: Update auto-detects accountKey mismatch after restart and drops stale Account A apiSamples");
+
+                // Codex B1: inaccessible or fresh empty sessions folder preserves Drive file; ResetForAccountSwitch clears it.
+                var codexB1ShareDir = Path.Combine(tmpDir, "codex-b1-share", "devices");
+                Directory.CreateDirectory(codexB1ShareDir);
+                var codexB1File = Path.Combine(codexB1ShareDir, "PC1.codex.json");
+                var codexB1Original = JsonSerializer.Serialize(new
+                {
+                    device = "PC1", name = "PC1",
+                    samples = new[] { new[] { realNow.AddMinutes(-10).ToUnixTimeMilliseconds(), 25L, mineReset * 1000L } },
+                    tokens = new[] { new[] { realNow.AddMinutes(-10).ToUnixTimeMilliseconds(), 500L } }
+                });
+                File.WriteAllText(codexB1File, codexB1Original);
+                var codexB1Share = new DriveShare(codexB1ShareDir, "PC1");
+                var codexMissingRoot = new CodexWeeklyMonitor([Path.Combine(tmpDir, "missing-sessions")], () => codexB1Share);
+                codexMissingRoot.Update(realNow);
+                Check(File.ReadAllText(codexB1File) == codexB1Original,
+                    "codex B1: inaccessible sessions folder preserves existing Drive share file");
+
+                var codexEmptyRoot = Path.Combine(tmpDir, "empty-sessions");
+                Directory.CreateDirectory(codexEmptyRoot);
+                var codexFreshEmpty = new CodexWeeklyMonitor([codexEmptyRoot], () => codexB1Share,
+                    api: _ => new UsageApiResult(33, "정상", ResetMs: mineReset * 1000L));
+                codexFreshEmpty.Update(realNow);
+                Check(File.ReadAllText(codexB1File) == codexB1Original && codexFreshEmpty.ApiSamples.Count == 1,
+                    "codex B1: fresh monitor with empty sessions folder does not wipe existing Drive share file");
+
+                codexFreshEmpty.ResetForAccountSwitch();
+                Check(codexFreshEmpty.ApiSamples.Count == 0,
+                    "codex B1: ResetForAccountSwitch clears in-memory API samples");
+                codexFreshEmpty.Update(realNow.AddSeconds(1));
+                var codexCleared = File.ReadAllText(codexB1File);
+                Check(codexCleared.Contains("\"samples\":[]") && codexCleared.Contains("\"tokens\":[]") && !codexCleared.Contains(",25,"),
+                    "codex B1: explicit ResetForAccountSwitch clears stale Drive share file");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
         return new { Passed = checks.Count, Checks = checks };
     }
 }

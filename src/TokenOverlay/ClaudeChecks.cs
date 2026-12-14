@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.Json;
 
 namespace TokenOverlay;
@@ -333,7 +333,10 @@ internal static class ClaudeChecks
         var parsed = WeeklyUsageMath.ParseHistory(history);
         Check(parsed.Count == 2 && parsed[0] == new WeeklySample(1 * H, 2) && parsed[1] == new WeeklySample(3 * H, 10),
             "weekly: readings sorted by time, rounded, other accounts and readings without a weekly value dropped");
-        Check(WeeklyUsageMath.ParseHistory("{}").Count == 0 && WeeklyUsageMath.ParseHistory("[]").Count == 0, "weekly: empty record is tolerated");
+        Check(WeeklyUsageMath.ParseHistory("{}").Count == 0 && WeeklyUsageMath.ParseHistory("[]").Count == 0
+            && WeeklyUsageMath.ParseHistoryByOrg("{broken").Count == 0
+            && WeeklyUsageMath.ParseHistoryByOrg("""{"samples":[{"t":"bad","u":{"sd":1}},{"t":1,"u":{"sd":"bad"}}]}""").Count == 0,
+            "weekly: empty, malformed, and wrong-typed records are tolerated");
         var logged = WeeklyUsageMath.ParseLogLine(Assistant("w1", 60, "end_turn", 2, 100, 1000, 50));
         Check(logged is { Activity.Tokens: 1152 } && logged.Value.Activity.AtMs == DateTimeOffset.Parse("2026-10-05T00:01:00Z").ToUnixTimeMilliseconds(),
             "weekly: a logged response counts input, cache write, cache read and output at its own time");
@@ -539,8 +542,10 @@ internal static class ClaudeChecks
         string Credentials(long expiresAt) => JsonSerializer.Serialize(new { claudeAiOauth = new { accessToken = "test-token", refreshToken = "never-used", expiresAt } });
         Check(ClaudeUsageApi.ReadToken(Credentials(now.AddHours(1).ToUnixTimeMilliseconds()), now) is ("test-token", null), "usage api: a valid access token is read");
         Check(ClaudeUsageApi.ReadToken(Credentials(now.AddMinutes(-1).ToUnixTimeMilliseconds()), now) is (null, { } expired) && expired.Contains("만료")
-            && ClaudeUsageApi.ReadToken("{}", now) is (null, ClaudeUsageApi.NoLogin) && ClaudeUsageApi.ReadToken("broken", now).Token is null,
-            "usage api: an expired or missing token is not used");
+            && ClaudeUsageApi.ReadToken("{}", now) is (null, ClaudeUsageApi.NoLogin) && ClaudeUsageApi.ReadToken("broken", now).Token is null
+            && ClaudeUsageApi.ReadToken("""{"claudeAiOauth":{"accessToken":"test-token","expiresAt":"bad"}}""", now) is ("test-token", null)
+            && ClaudeUsageApi.ReadToken("""{"claudeAiOauth":{"accessToken":"test-token","expiresAt":null}}""", now) is ("test-token", null),
+            "usage api: an expired or missing token is not used; non-numeric expiresAt does not throw");
         var mergedSamples = WeeklyUsageMath.Merge([S(0, 5), S(2, 9)], [new((long)(1 * H), 7), new((long)(1 * H) + 60_000, 6), new((long)(2 * H), 9), new((long)(3 * H), 1)]);
         Check(mergedSamples.Select(m => m.Percent).SequenceEqual([5, 7, 9, 1]), "usage api: both sources on one time line; a small close dip is noise, a real drop is a reset");
         var run = new List<WeeklySample>();
@@ -594,8 +599,10 @@ internal static class ClaudeChecks
             "stale week: with no login and no reading for 50 minutes, a line under the week says since when and to log in again");
         Check(ClaudeTokenRenewal.ParseLoginEnd("{\"claudeAiOauth\":{\"accessToken\":\"\",\"refreshToken\":\"\",\"refreshTokenExpiresAt\":5}}") is null
                 && ClaudeTokenRenewal.ParseLoginEnd("{\"claudeAiOauth\":{\"refreshToken\":\"r\",\"refreshTokenExpiresAt\":5}}") == 5
+                && ClaudeTokenRenewal.ParseLoginEnd("{\"claudeAiOauth\":{\"refreshToken\":\"r\",\"refreshTokenExpiresAt\":null}}") == 0
+                && ClaudeTokenRenewal.ParseLoginEnd("{\"claudeAiOauth\":{\"refreshToken\":\"r\",\"refreshTokenExpiresAt\":\"bad\"}}") == 0
                 && ClaudeTokenRenewal.ParseLoginEnd("{\"claudeAiOauth\":{\"refreshToken\":\"r\"}}") == 0 && ClaudeTokenRenewal.ParseLoginEnd("{") is null,
-            "login end: an emptied login (11-05) counts as none, so the tray menu offers to log in again");
+            "login end: an emptied login (11-05) counts as none and non-numeric refreshTokenExpiresAt does not throw");
         Check(WeeklyUsageMath.LoginLine(now.AddDays(2).AddHours(5).AddMinutes(1).ToUnixTimeMilliseconds(), now) == "로그인 2일 5시간 후 만료 · 눌러서 다시 로그인"
                 && WeeklyUsageMath.LoginLine(now.AddMinutes(90).ToUnixTimeMilliseconds(), now) == "로그인 1시간 30분 후 만료 · 눌러서 다시 로그인"
                 && WeeklyUsageMath.LoginLine(now.AddMinutes(-1).ToUnixTimeMilliseconds(), now) == "로그인 만료됨 · 눌러서 다시 로그인",
@@ -1322,7 +1329,9 @@ internal static class ClaudeChecks
             "capsule lower line: cache time on the left in its bar, model rate on the right");
         // ----- Token renewal is left to Claude Code: the overlay only wakes it when the token is about to run out.
         Check(ClaudeTokenRenewal.ParseExpiry(Credentials(123)) == 123 && ClaudeTokenRenewal.ParseExpiry("{}") is null
-            && ClaudeTokenRenewal.ParseExpiry("x") is null, "renewal: expiry is read from the login file");
+            && ClaudeTokenRenewal.ParseExpiry("""{"claudeAiOauth":{"expiresAt":"bad"}}""") is null
+            && ClaudeTokenRenewal.ParseExpiry("""{"claudeAiOauth":{"expiresAt":null}}""") is null
+            && ClaudeTokenRenewal.ParseExpiry("x") is null, "renewal: expiry is read from the login file safely");
         long expiry = now.AddHours(2).ToUnixTimeMilliseconds();
         var runs = new List<string>();
         bool Ran(string[] arguments, int timeout) { runs.Add(arguments[0]); return true; }
@@ -1357,6 +1366,265 @@ internal static class ClaudeChecks
         var renewed = new WeeklyUsageMonitor(() => [apiHistory], Path.Combine(apiRoot, "projects"), Path.Combine(apiRoot, "renew-store.json"), _ => new(12, "정상"));
         renewed.Update(now.AddMinutes(3));
         Check(renewed.ApiStatus.Contains("토큰 갱신됨"), "renewal: the last outcome survives a restart");
+        // Failure _renewNote clears on "정상", and external .credentials.json updates lift the 15-minute backoff immediately.
+        var credTime = now.UtcDateTime;
+        var recoverCalls = 0;
+        var recoverAnswer = new UsageApiResult(null, "로그인 토큰 만료", RetryLater: true);
+        var recoverStore = Path.Combine(apiRoot, "recover-store.json");
+        var recovering = new WeeklyUsageMonitor(() => [apiHistory], Path.Combine(apiRoot, "projects"), recoverStore,
+            _ => { recoverCalls++; return recoverAnswer; },
+            _ => new(true, false, "10-05 19:00 토큰 갱신 실패 · 터미널 Claude Code를 한 번 실행하면 재개"),
+            credentialsWriteUtc: () => credTime);
+        recovering.Update(now);
+        recovering.Update(now.AddMinutes(2));
+        Check(recoverCalls == 1 && recovering.ApiStatus.Contains("토큰 갱신 실패"),
+            "renewal: failed renewal note shown and 15-min backoff holds while credentials are unchanged");
+        credTime = now.AddMinutes(3).UtcDateTime;
+        recoverAnswer = new UsageApiResult(15, "정상");
+        recovering.Update(now.AddMinutes(3));
+        Check(recoverCalls == 2 && recovering.ApiStatus == "정상",
+            "renewal: credentials mtime change lifts 15-min backoff and successful fetch clears failure renew note");
+        var raceCalls = 0;
+        WeeklyUsageMonitor? raceWeekly = null;
+        raceWeekly = new WeeklyUsageMonitor(() => [apiHistory], Path.Combine(apiRoot, "projects"), null, _ =>
+        {
+            raceCalls++;
+            if (raceCalls == 1) raceWeekly!.SetApiEnabled(true);
+            return new UsageApiResult(15, "정상");
+        });
+        raceWeekly.Update(now);
+        raceWeekly.Update(now.AddSeconds(1));
+        Check(raceCalls == 2, "usage api: UI SetApiEnabled during in-flight AskApi is not overwritten by stale backoff");
+        var claudeCliRoot = Path.Combine(apiRoot, "claude-cli-probe");
+        var cProfile = Path.Combine(claudeCliRoot, "home");
+        var cAppData = Path.Combine(claudeCliRoot, "appdata");
+        var cPathDir = Path.Combine(claudeCliRoot, "pathbin");
+        Directory.CreateDirectory(Path.Combine(cProfile, ".local", "bin"));
+        Directory.CreateDirectory(Path.Combine(cAppData, "npm"));
+        Directory.CreateDirectory(cPathDir);
+        var cPathBin = Path.Combine(cPathDir, "claude.bat");
+        var cNpmBin = Path.Combine(cAppData, "npm", "claude.cmd");
+        var cLocalBin = Path.Combine(cProfile, ".local", "bin", "claude.cmd");
+        Check(ClaudeTokenRenewal.FindCli(cPathDir, cProfile, cAppData, includeDesktop: false) is null,
+            "Claude FindCli: returns null when no fallback exists");
+        File.WriteAllText(cPathBin, "");
+        Check(ClaudeTokenRenewal.FindCli(cPathDir, cProfile, cAppData, includeDesktop: false) == cPathBin,
+            "Claude FindCli: finds claude.bat on PATH");
+        File.WriteAllText(cNpmBin, "");
+        Check(ClaudeTokenRenewal.FindCli(cPathDir, cProfile, cAppData, includeDesktop: false) == cNpmBin,
+            "Claude FindCli: prefers AppData npm over PATH");
+        File.WriteAllText(cLocalBin, "");
+        Check(ClaudeTokenRenewal.FindCli(cPathDir, cProfile, cAppData, includeDesktop: false) == cLocalBin,
+            "Claude FindCli: prefers .local/bin over npm");
+        // ----- Core parity regressions: B7 rounding cap, ownWeights distribution, 0% reset, DriveShare.Merge cycles, B1 Drive guard.
+        {
+            // B7: rounded shares never exceed account total (1.5 + 1.5 over 0->3% => 2 + 1 <= 3).
+            var halfTie = WeeklyUsageMath.Windows(
+                [S(0, 0), S(1, 3)],
+                [new WeeklyActivity((long)(0.5 * H), 100, 100)],
+                people: [new WeeklyParty([(long)(0.5 * H)], [((long)(0.5 * H), 100)])]);
+            Check(halfTie is [{ Account: 3, ThisPc: 2, People: [1] }],
+                "weekly rounding (B7): 1.5 + 1.5 over 3% trims to 2 + 1 so sum <= account");
+
+            var exactPlusHalves = WeeklyUsageMath.Windows(
+                [S(0, 0), S(1, 2), S(2, 5)],
+                [new WeeklyActivity((long)(0.5 * H), 100, 100)],
+                people: [new WeeklyParty([(long)(1.5 * H)], []), new WeeklyParty([(long)(1.6 * H)], [])]);
+            Check(exactPlusHalves is [{ Account: 5, ThisPc: 2, People: [2, 1] }],
+                "weekly rounding (B7): exact 2% stays untouched while two rounded-up halves trim the later entry");
+
+            var weightedThree = WeeklyUsageMath.Windows(
+                [S(0, 0), S(1, 4)],
+                [new WeeklyActivity((long)(0.5 * H), 100, 160)],
+                people:
+                [
+                    new WeeklyParty([(long)(0.5 * H)], [((long)(0.5 * H), 150)]),
+                    new WeeklyParty([(long)(0.5 * H)], [((long)(0.5 * H), 90)])
+                ]);
+            Check(weightedThree is [{ Account: 4, ThisPc: 2, People: [1, 1] }],
+                "weekly rounding (B7): three weighted sides decrement the most rounded-up residual first");
+
+            var resetCap = WeeklyUsageMath.Windows(
+                [S(0, 0), S(1, 3), S(2, 1)],
+                [new WeeklyActivity((long)(0.5 * H), 100, 100)],
+                people: [new WeeklyParty([(long)(0.5 * H)], [((long)(0.5 * H), 100)])]);
+            Check(resetCap.Count == 2 && resetCap[0] is { Account: 3, ThisPc: 2, People: [1] },
+                "weekly rounding (B7): finished window before a reset also caps sum <= account");
+
+            // ownWeights: other own devices' weights participate on side 0 when sharing with another person.
+            var ownWeightSplit = WeeklyUsageMath.Windows(
+                [S(0, 0), S(1, 6)],
+                [],
+                presence: [(long)(0.5 * H)],
+                people: [new WeeklyParty([(long)(0.5 * H)], [((long)(0.5 * H), 200)])],
+                ownWeights: [((long)(0.5 * H), 100)]);
+            Check(ownWeightSplit is [{ Account: 6, ThisPc: 2, People: [4] }],
+                "weekly ownWeights: other own device weight splits simultaneous rise with another person by weight (100:200 => 2%:4%)");
+
+            // 0% reset preservation within 10 minutes while keeping non-zero small dip noise filtered.
+            const long t0 = 1_800_000_000_000L;
+            var resetFrom1 = WeeklyUsageMath.Merge([new WeeklySample(t0, 1)], [new WeeklySample(t0 + 2 * 60_000, 0)]);
+            var resetFrom2 = WeeklyUsageMath.Merge([new WeeklySample(t0, 2)], [new WeeklySample(t0 + 5 * 60_000, 0), new WeeklySample(t0 + 20 * 60_000, 3)]);
+            var resetWindows = WeeklyUsageMath.Windows(resetFrom2, []);
+            var noise50 = WeeklyUsageMath.Merge([new WeeklySample(t0, 50)], [new WeeklySample(t0 + 2 * 60_000, 49)]);
+            var noise2 = WeeklyUsageMath.Merge([new WeeklySample(t0, 2)], [new WeeklySample(t0 + 2 * 60_000, 1)]);
+            Check(resetFrom1.Select(x => x.Percent).SequenceEqual([1, 0])
+                && resetFrom2.Select(x => x.Percent).SequenceEqual([2, 0, 3])
+                && resetWindows.Count == 2 && resetWindows[0].Account == 2 && resetWindows[1].Account == 3
+                && noise50.Select(x => x.Percent).SequenceEqual([50])
+                && noise2.Select(x => x.Percent).SequenceEqual([2]),
+                "weekly merge: 1~2% -> 0% resets within 10 min are preserved while small non-zero dips stay filtered");
+
+            var tmpDir = Path.Combine(Path.GetTempPath(), "tokenoverlay-claude-reg-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                // Monitor-level ownWeights & SelfWeights propagation through DriveShare.
+                var owShareDir = Path.Combine(tmpDir, "ow-share", "devices");
+                var owProjects = Path.Combine(tmpDir, "ow-projects");
+                Directory.CreateDirectory(owShareDir);
+                Directory.CreateDirectory(owProjects);
+                var owHistory = Path.Combine(tmpDir, "ow-history.json");
+                File.WriteAllText(owHistory, "{\"version\":2,\"samples\":[" + string.Join(",", Sample(10, 3), Sample(5, 3), Sample(1, 9)) + "]}");
+                var owMinute = now.AddHours(-3).ToUnixTimeMilliseconds() / 60_000;
+                File.WriteAllText(Path.Combine(owShareDir, "LAPTOP.claude.json"), JsonSerializer.Serialize(new
+                {
+                    device = "LAPTOP", minutes = new[] { new[] { owMinute, owMinute } }, weights = new[] { new[] { owMinute, 100L } }
+                }));
+                File.WriteAllText(Path.Combine(owShareDir, "FRIEND.claude.json"), JsonSerializer.Serialize(new
+                {
+                    device = "FRIEND", minutes = new[] { new[] { owMinute, owMinute } }, weights = new[] { new[] { owMinute, 200L } }
+                }));
+                var owShare = new DriveShare(owShareDir, "PC1");
+                owShare.SetOwner("FRIEND", "친구1");
+                var owMonitor = new WeeklyUsageMonitor(() => [owHistory], owProjects, null, share: () => owShare);
+                owMonitor.Update(now);
+                Check(owMonitor.LastWindows[^1] is { Account: 9, ThisPc: 2, ThisPcOnly: 0, People: [4] }
+                    && owMonitor.Line!.EndsWith("~ · PC1 0% · LAPTOP 2% · @친구1 4% · 다른 곳 3% · 계정 9%"),
+                    "weekly share ownWeights: laptop weight (100) vs friend weight (200) splits 6% rise into 2% vs 4%");
+
+                // Merged device into PC1 feeds SelfWeights into second Windows pass:
+                // LAPTOP (merged into PC1, 100) + TABLET (separate own device, 200) + FRIEND (300) over 3->9% (6% rise)
+                // => 1st pass: 나 3% (300) vs @친구1 3% (300); 2nd pass: PC1 1% (100) · TABLET 2% (200) · @친구1 3% (300).
+                File.WriteAllText(Path.Combine(owShareDir, "TABLET.claude.json"), JsonSerializer.Serialize(new
+                {
+                    device = "TABLET", minutes = new[] { new[] { owMinute, owMinute } }, weights = new[] { new[] { owMinute, 200L } }
+                }));
+                File.WriteAllText(Path.Combine(owShareDir, "FRIEND.claude.json"), JsonSerializer.Serialize(new
+                {
+                    device = "FRIEND", minutes = new[] { new[] { owMinute, owMinute } }, weights = new[] { new[] { owMinute, 300L } }
+                }));
+                owShare.Merge("LAPTOP", "PC1");
+                owMonitor.Update(now.AddSeconds(1));
+                Check(owMonitor.LastWindows[^1] is { Account: 9, ThisPc: 3, ThisPcOnly: 1, People: [3], Devices: [("TABLET", 2)] },
+                    "weekly share selfWeights: device merged into this PC contributes its weights in the second Windows pass (100:200:300 => 1%:2%:3%)");
+
+                // DriveShare.Merge multi-hop path compression & cycle defense.
+                var mergeBase = Path.Combine(tmpDir, "merge-share");
+                var mergeDevices = Path.Combine(mergeBase, "devices");
+                Directory.CreateDirectory(mergeDevices);
+                File.WriteAllText(Path.Combine(mergeBase, "group.json"), JsonSerializer.Serialize(new
+                {
+                    version = 1,
+                    devices = new Dictionary<string, object>
+                    {
+                        ["A"] = new { mergedInto = "B" },
+                        ["B"] = new { mergedInto = "C" },
+                        ["C"] = new { },
+                        ["D"] = new { },
+                        ["E"] = new { },
+                        ["X"] = new { mergedInto = "Y" },
+                        ["Y"] = new { mergedInto = "X" }
+                    }
+                }));
+                var mergeShare = new DriveShare(mergeDevices, "D");
+                mergeShare.Merge("C", "D");
+                mergeShare.Merge("E", "B");
+                mergeShare.Merge("D", "A");
+                var rows = mergeShare.ListDevices().ToDictionary(d => d.Id, StringComparer.OrdinalIgnoreCase);
+                Check(rows["A"].MergedInto == "D" && rows["B"].MergedInto == "D" && rows["C"].MergedInto == "D"
+                    && rows["E"].MergedInto == "D" && rows["D"].MergedInto is null
+                    && mergeShare.Status.Length > 0 && mergeShare.SplitNames().Self.Length > 0,
+                    "drive share merge: multi-hop chains compress to root, reverse merge is no-op, pre-existing cycles terminate");
+
+                // B1: inaccessible local projects folder preserves existing Drive file; explicit account switch clears it.
+                var b1ShareDir = Path.Combine(tmpDir, "b1-share", "devices");
+                Directory.CreateDirectory(b1ShareDir);
+                var b1OwnFile = Path.Combine(b1ShareDir, "PC1.claude.json");
+                var b1Original = JsonSerializer.Serialize(new
+                {
+                    device = "PC1", name = "PC1",
+                    minutes = new[] { new[] { owMinute, owMinute + 1 } },
+                    weights = new[] { new[] { owMinute, 120L } },
+                    readings = new[] { new[] { T(2), 14L } }
+                });
+                File.WriteAllText(b1OwnFile, b1Original);
+                var b1Share = new DriveShare(b1ShareDir, "PC1");
+                var b1Monitor = new WeeklyUsageMonitor(() => [], Path.Combine(tmpDir, "missing-projects"), null, share: () => b1Share);
+                b1Monitor.Update(now);
+                Check(File.ReadAllText(b1OwnFile) == b1Original,
+                    "weekly B1: missing local projects folder does not overwrite existing Drive share file with empty snapshot");
+                b1Monitor.ResetForAccountSwitch(AccountBook.Key("acct-b"), now);
+                b1Monitor.Update(now.AddSeconds(1));
+                var b1Cleared = File.ReadAllText(b1OwnFile);
+                Check(b1Cleared.Contains("\"minutes\":[]") && b1Cleared.Contains("\"readings\":[]") && !b1Cleared.Contains(",14]"),
+                    "weekly B1: explicit account switch clears stale Drive share file even when local folder has no data");
+
+                // B2: after normal sharing, unreadable/corrupt or suddenly missing plan-usage-history.json preserves Drive file.
+                var histShareDir = Path.Combine(tmpDir, "hist-share", "devices");
+                var histProjects = Path.Combine(tmpDir, "hist-projects");
+                Directory.CreateDirectory(histShareDir);
+                Directory.CreateDirectory(histProjects);
+                var histFile = Path.Combine(tmpDir, "plan-usage-history.json");
+                File.WriteAllText(histFile, "{\"version\":2,\"samples\":[" + string.Join(",", Sample(5, 8), Sample(1, 12)) + "]}");
+                var histShare = new DriveShare(histShareDir, "PC1");
+                var histMonitor = new WeeklyUsageMonitor(() => [histFile], histProjects, null, share: () => histShare);
+                histMonitor.Update(now);
+                var histDriveFile = Path.Combine(histShareDir, "PC1.claude.json");
+                var histOriginal = File.ReadAllText(histDriveFile);
+                Check(histOriginal.Contains(",12]"), "weekly B2: initial share writes history readings to Drive");
+                File.WriteAllText(histFile, "{ broken json");
+                histMonitor.Update(now.AddSeconds(1));
+                Check(File.ReadAllText(histDriveFile) == histOriginal,
+                    "weekly B2: corrupt plan-usage-history.json preserves existing Drive share file");
+                File.Delete(histFile);
+                histMonitor.Update(now.AddSeconds(2));
+                Check(File.ReadAllText(histDriveFile) == histOriginal,
+                    "weekly B2: suddenly missing plan-usage-history.json preserves existing Drive share file");
+
+                // B3: ResetForAccountSwitch during an in-flight Update discards stale Account A results before Drive/state/save.
+                var raceShareDir = Path.Combine(tmpDir, "race-share", "devices");
+                var raceProjects = Path.Combine(tmpDir, "race-projects");
+                Directory.CreateDirectory(raceShareDir);
+                Directory.CreateDirectory(raceProjects);
+                var raceHistory = Path.Combine(tmpDir, "race-history.json");
+                var raceStore = Path.Combine(tmpDir, "race-weekly-usage.json");
+                File.WriteAllText(raceHistory, "{\"version\":2,\"samples\":[" + string.Join(",", Sample(10, 4), Sample(1, 15)) + "]}");
+                var raceShare = new DriveShare(raceShareDir, "PC1");
+                var raceDriveFile = Path.Combine(raceShareDir, "PC1.claude.json");
+                WeeklyUsageMonitor? raceMonitor = null;
+                var raceAcctB = AccountBook.Key("race-acct-b");
+                raceMonitor = new WeeklyUsageMonitor(() => [raceHistory], raceProjects, raceStore,
+                    api: t =>
+                    {
+                        raceMonitor!.ResetForAccountSwitch(raceAcctB, t);
+                        return new UsageApiResult(77, "정상", ResetMs: T(-72));
+                    },
+                    share: () => raceShare);
+                raceMonitor.Update(now);
+                Check(!File.Exists(raceDriveFile) && raceMonitor.LastWindows.Count == 0 && raceMonitor.Current is null
+                    && raceMonitor.Line is null && raceMonitor.ApiSamples.Count == 0
+                    && File.ReadAllText(raceStore).Contains($"\"accountKey\":\"{raceAcctB}\""),
+                    "weekly B3: ResetForAccountSwitch mid-Update discards stale Account A Drive write, UI state and store save");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
         try { Directory.Delete(root, true); } catch (IOException) { }
         return new { Passed = results.Count, Checks = results };
     }

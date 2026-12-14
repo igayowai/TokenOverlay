@@ -207,30 +207,69 @@ internal sealed class OpenAiFreeTokenMonitor : IDisposable
     public void Dispose() => _timer?.Dispose();
 }
 
-// An API key stored encrypted for this Windows user (DPAPI) by scripts/save-key.ps1, in %APPDATA%\TokenOverlay; read
-// again only when the file changes. No file: null (the row it feeds is off).
+// An API key stored encrypted for this Windows user (DPAPI) by scripts/save-key.ps1 or the tray menu, in
+// %APPDATA%\TokenOverlay; read again only when the file changes. No file: null (the row or pill it feeds is off).
 internal sealed class KeyFile(string path, string log)
 {
+    private readonly object _gate = new();
     private (DateTime Write, string Key)? _known;
 
     internal static string InAppData(string name) =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TokenOverlay", name);
 
+    public bool Exists => File.Exists(path);
+
     public string? Read()
     {
-        try
+        lock (_gate)
         {
-            if (!File.Exists(path)) { _known = null; return null; }
-            var write = File.GetLastWriteTimeUtc(path);
-            if (_known is { } known && known.Write == write) return known.Key.Length == 0 ? null : known.Key;
-            var key = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser)).Trim();
-            _known = (write, key);
-            return key.Length == 0 ? null : key;
+            try
+            {
+                if (!File.Exists(path)) { _known = null; return null; }
+                var write = File.GetLastWriteTimeUtc(path);
+                if (_known is { } known && known.Write == write) return known.Key.Length == 0 ? null : known.Key;
+                var key = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser)).Trim();
+                _known = (write, key);
+                return key.Length == 0 ? null : key;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                DiagnosticLog.Info(log, "key not read: " + e.GetType().Name);
+                return null;
+            }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
+    }
+
+    public void Save(string key)
+    {
+        var trimmed = key.Trim();
+        lock (_gate)
         {
-            DiagnosticLog.Info(log, "key not read: " + e.GetType().Name);
-            return null;
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+            var encrypted = ProtectedData.Protect(Encoding.UTF8.GetBytes(trimmed), null, DataProtectionScope.CurrentUser);
+            var temporary = path + ".tmp";
+            try
+            {
+                File.WriteAllBytes(temporary, encrypted);
+                File.Move(temporary, path, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
+                throw;
+            }
+            _known = (File.GetLastWriteTimeUtc(path), trimmed);
+        }
+    }
+
+    public void Delete()
+    {
+        lock (_gate)
+        {
+            if (File.Exists(path)) File.Delete(path);
+            _known = null;
         }
     }
 }

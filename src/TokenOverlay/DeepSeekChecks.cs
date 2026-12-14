@@ -60,39 +60,45 @@ internal static class DeepSeekChecks
             "drawn as label, bold number, unit; the model line splits as before");
 
         // A scratch folder laid out like DSH's: the rows show while the task is recent, and go after 10 minutes.
-        var root = Path.Combine(Path.GetTempPath(), "TokenOverlay-deepseek-check");
-        if (Directory.Exists(root)) Directory.Delete(root, true);
-        var session = Path.Combine(root, "--C-work--", "session-1");
-        Directory.CreateDirectory(session);
-        File.WriteAllBytes(Path.Combine(session, "session.v4.jsonl.zstd"), two);
-        var at = DateTimeOffset.FromUnixTimeMilliseconds(25000);
-        // Task 2 began at 20 s; the session that started the worker logged its call at 19 s.
-        IReadOnlyList<DateTimeOffset> called = [DateTimeOffset.FromUnixTimeMilliseconds(-300_000), DateTimeOffset.FromUnixTimeMilliseconds(19000)];
-        Check(new DeepSeekRateSource(root, Path.Combine(root, "missing")).Latest(at.AddMinutes(1), called) is { Output: 300, Started.Second: 20 },
-            "a recent task is shown on the session that started the worker (a missing folder is skipped)");
-        Check(new DeepSeekRateSource(root).Latest(at.AddMinutes(11), called) is null, "a task older than 10 minutes is not shown");
-        Check(new DeepSeekRateSource(root).Latest(at.AddMinutes(1), []) is null, "a session that never started the worker shows no worker rows");
-        Check(new DeepSeekRateSource(root).Latest(at.AddMinutes(1), [DateTimeOffset.FromUnixTimeMilliseconds(-60_000)]) is null
-            && new DeepSeekRateSource(root).Latest(at.AddMinutes(1), [DateTimeOffset.FromUnixTimeMilliseconds(21000)]) is null,
-            "a task that began more than a minute after the call, or before it, belongs to another session");
-        Check(DeepSeekRateSource.StartsWorker(@"pwsh -NoProfile -File 'C:\Users\x\Documents\Claude\dsh-worker\run-worker.ps1' -WorkDir 'C:\w' -TaskFile 't.txt'")
-            && DeepSeekRateSource.StartsWorker(@"& 'C:\Users\x\Documents\Claude\dsh-worker\node_modules\.bin\dsh.cmd' --profile headless --json ""fix""")
-            && !DeepSeekRateSource.StartsWorker(@"Get-Content C:\Users\x\Documents\Claude\dsh-worker\README.md")
-            && !DeepSeekRateSource.StartsWorker("pwsh -File run-worker.ps1"),
-            "a worker call names the worker folder and one of its entry points; reading its files is no call");
-        // A sub-agent of the session launched the worker: its log sits in <session>/subagents/; another session has none.
-        var claudeLogs = Path.Combine(root, "claude");
-        Directory.CreateDirectory(Path.Combine(claudeLogs, "s1", "subagents"));
-        var agentCall = System.Text.Json.JsonSerializer.Serialize(new { type = "assistant", isSidechain = true, timestamp = "2026-10-20T10:11:01Z",
-            message = new { role = "assistant", content = new object[] { new { type = "tool_use", name = "PowerShell",
-                input = new { command = @"pwsh -NoProfile -File 'C:\Users\x\Documents\Claude\dsh-worker\run-worker.ps1' -WorkDir 'C:\w' -TaskFile 't.txt'" } } } } });
-        File.WriteAllText(Path.Combine(claudeLogs, "s1", "subagents", "agent-a1.jsonl"), "{\"type\":\"user\"}\n" + agentCall + "\n");
-        var subagentNow = DateTimeOffset.Parse("2026-10-20T10:12:00Z");
-        var sources = new DeepSeekRateSource(root);
-        Check(sources.SubagentCalls(Path.Combine(claudeLogs, "s1.jsonl"), subagentNow) is [var agentAt] && agentAt == DateTimeOffset.Parse("2026-10-20T10:11:01Z")
-            && sources.SubagentCalls(Path.Combine(claudeLogs, "s2.jsonl"), subagentNow).Count == 0,
-            "a worker launched by one of the session's sub-agents counts for that session, not for another");
-        Directory.Delete(root, true);
+        var root = Path.Combine(Path.GetTempPath(), $"TokenOverlay-deepseek-check-{Guid.NewGuid():N}");
+        try
+        {
+            var session = Path.Combine(root, "--C-work--", "session-1");
+            Directory.CreateDirectory(session);
+            File.WriteAllBytes(Path.Combine(session, "session.v4.jsonl.zstd"), two);
+            var at = DateTimeOffset.FromUnixTimeMilliseconds(25000);
+            // Task 2 began at 20 s; the session that started the worker logged its call at 19 s.
+            IReadOnlyList<DateTimeOffset> called = [DateTimeOffset.FromUnixTimeMilliseconds(-300_000), DateTimeOffset.FromUnixTimeMilliseconds(19000)];
+            Check(new DeepSeekRateSource(root, Path.Combine(root, "missing")).Latest(at.AddMinutes(1), called) is { Output: 300, Started.Second: 20 },
+                "a recent task is shown on the session that started the worker (a missing folder is skipped)");
+            Check(new DeepSeekRateSource(root).Latest(at.AddMinutes(11), called) is null, "a task older than 10 minutes is not shown");
+            Check(new DeepSeekRateSource(root).Latest(at.AddMinutes(1), []) is null, "a session that never started the worker shows no worker rows");
+            Check(new DeepSeekRateSource(root).Latest(at.AddMinutes(1), [DateTimeOffset.FromUnixTimeMilliseconds(-60_000)]) is null
+                && new DeepSeekRateSource(root).Latest(at.AddMinutes(1), [DateTimeOffset.FromUnixTimeMilliseconds(21000)]) is null,
+                "a task that began more than a minute after the call, or before it, belongs to another session");
+            Check(DeepSeekRateSource.StartsWorker(@"pwsh -NoProfile -File 'C:\Users\x\Documents\Claude\dsh-worker\run-worker.ps1' -WorkDir 'C:\w' -TaskFile 't.txt'")
+                && DeepSeekRateSource.StartsWorker(@"& 'C:\Users\x\Documents\Claude\dsh-worker\node_modules\.bin\dsh.cmd' --profile headless --json ""fix""")
+                && !DeepSeekRateSource.StartsWorker(@"Get-Content C:\Users\x\Documents\Claude\dsh-worker\README.md")
+                && !DeepSeekRateSource.StartsWorker("pwsh -File run-worker.ps1"),
+                "a worker call names the worker folder and one of its entry points; reading its files is no call");
+            // A sub-agent of the session launched the worker: its log sits in <session>/subagents/; another session has none.
+            var claudeLogs = Path.Combine(root, "claude");
+            Directory.CreateDirectory(Path.Combine(claudeLogs, "s1", "subagents"));
+            var agentCall = System.Text.Json.JsonSerializer.Serialize(new { type = "assistant", isSidechain = true, timestamp = "2026-10-20T10:11:01Z",
+                message = new { role = "assistant", content = new object[] { new { type = "tool_use", name = "PowerShell",
+                    input = new { command = @"pwsh -NoProfile -File 'C:\Users\x\Documents\Claude\dsh-worker\run-worker.ps1' -WorkDir 'C:\w' -TaskFile 't.txt'" } } } } });
+            File.WriteAllText(Path.Combine(claudeLogs, "s1", "subagents", "agent-a1.jsonl"), "{\"type\":\"user\"}\n" + agentCall + "\n");
+            var subagentNow = DateTimeOffset.Parse("2026-10-20T10:12:00Z");
+            var sources = new DeepSeekRateSource(root);
+            Check(sources.SubagentCalls(Path.Combine(claudeLogs, "s1.jsonl"), subagentNow) is [var agentAt] && agentAt == DateTimeOffset.Parse("2026-10-20T10:11:01Z")
+                && sources.SubagentCalls(Path.Combine(claudeLogs, "s2.jsonl"), subagentNow).Count == 0,
+                "a worker launched by one of the session's sub-agents counts for that session, not for another");
+        }
+        finally
+        {
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch { }
+        }
 
         // The DSH desktop capsule (user, 2026-11-16): the chat in front read from a scratch ~/.dsh, turns counted as
         // OpenCode's are, the ring against DSH's automatic compaction point.
@@ -125,55 +131,111 @@ internal static class DeepSeekChecks
             + "{\"type\":\"chunk\",\"time\":1800,\"chunk\":{\"type\":\"usage\"}},{\"type\":\"chunk\",\"time\":2200,\"chunk\":{\"type\":\"reasoning-delta\",\"text\":\"a\"}}"), 2, ref stepAt, ref noWindow);
         Check(folded is { FirstToken: 2500, Created: 1000, Completed: 5000 } && single is { FirstToken: 2200 },
             "first token: block starts, usage and empty deltas are no token; a folded run counts from its first piece");
+        Check(DeepSeekEvents.Row("""{"turn/":1,"type":123,"time":5000}""", 3, ref stepAt, ref noWindow) is null
+            && DeepSeekEvents.Row("""{"type":"turn/end","time":5000,"data":{"reason":{"kind":42}}}""", 4, ref stepAt, ref noWindow) is { Outcome: "succeeded" }
+            && DeepSeekEvents.Row(Streamed("""{"type":99,"time":1500},{"type":"chunk","time":1600,"chunk":{"type":1}}"""), 5, ref stepAt, ref noWindow) is { FirstToken: null }
+            && DeepSeekRateSource.CallsIn(System.Text.Encoding.UTF8.GetBytes("""{"type":1,"timestamp":2,"dsh-worker":"x"}""" + "\n"
+                + """{"type":"assistant","timestamp":2,"dsh-worker":"x"}""" + "\n")).Length == 0
+            && DeepSeekRateSource.LastTurn(Frame("""{"turn/":1,"type":1,"time":"bad"}""" + "\n" + """{"type":"turn/start","time":1000}""" + "\n")) is null,
+            "malformed DeepSeek field types do not throw InvalidOperationException");
+        Check(!DeepSeekRateSource.TryFromUnixTimeMilliseconds(253402300800000L, out _)
+            && !DeepSeekRateSource.TryFromUnixTimeMilliseconds(-62135596800001L, out _)
+            && DeepSeekRateSource.TryFromUnixTimeMilliseconds(253402300799999L, out _)
+            && DeepSeekRateSource.LastTurn(Frame(Event("turn/start", 0) + "\n" + Event("step/start", 1000) + "\n"
+                + Message(3000, 400) + "\n" + Event("turn/end", 253402300800000L) + "\n")) is null
+            && DeepSeekRateSource.LastTurn(Frame(Event("turn/start", -62135596800001L) + "\n" + Event("step/start", 1000) + "\n"
+                + Message(3000, 400) + "\n" + Event("turn/end", 5000) + "\n")) is null
+            && DeepSeekEvents.Row("""{"type":"turn/end","time":253402300800000,"data":{}}""", 6, ref stepAt, ref noWindow) is null,
+            "out-of-range DeepSeek timestamps are ignored without throwing ArgumentOutOfRangeException");
         Check(DeepSeekSessionSource.SessionTitle("긴 문서 요약 — DeepSeek Harness") == "긴 문서 요약" && DeepSeekSessionSource.SessionTitle("DeepSeek Harness") is null
             && DeepSeekSessionSource.SessionTitle(" — DeepSeek Harness") is null && DeepSeekSessionSource.SessionTitle("x - DeepSeek Harness") is null,
             "the window title less \" — DeepSeek Harness\" is the chat's title");
 
-        var dsh = Path.Combine(Path.GetTempPath(), "TokenOverlay-dsh-capsule-check");
-        if (Directory.Exists(dsh)) Directory.Delete(dsh, true);
-        var projcache = Path.Combine(dsh, "storages", "session_projcache", "sessions");
-        Directory.CreateDirectory(projcache);
         static string Cached(string title) => "{\"version\":7,\"record\":{\"rows\":{\"title\":{\"ver\":1,\"seq\":3,\"val\":\"" + title + "\"}}}}";
-        File.WriteAllText(Path.Combine(projcache, "session-a.json"), Cached("긴 문서 요약"));
-        File.WriteAllText(Path.Combine(projcache, "session-b.json"), Cached("두 개"));
-        File.WriteAllText(Path.Combine(projcache, "c.json"), Cached("두 개"));
-        File.WriteAllText(Path.Combine(projcache, "broken.json"), "{ not json");
-        var chat = Path.Combine(dsh, "sessions", "--C-work--", "session-a");
-        Directory.CreateDirectory(chat);
-        var logFile = Path.Combine(chat, "session.v4.jsonl.zstd");
         var context = "{\"type\":\"request/context\",\"seq\":0,\"time\":500,\"data\":{\"provider\":\"deepseek-official\",\"model\":\"deepseek-flash\",\"contextWindow\":1000000}}\n";
-        File.WriteAllBytes(logFile, Frame(context).Concat(Frame(task1)).ToArray());
-        var profile = Path.Combine(dsh, "cordis.patch.yml");
-        File.WriteAllText(profile, "- id: compaction-basic\n  config:\n    thresholdRatio: 0.476837158203125\n");
-        var harness = new DeepSeekSessionSource(dsh, profile);
-        var shownChat = harness.Read("긴 문서 요약");
-        Check(shownChat is { Id: "session-a", Error: null, Snapshot: { App: HostApp.DeepSeekHarness, ThreadTitle: "긴 문서 요약", Turn: { Output: 1000, Running: false } turnA } }
-            && Math.Abs(turnA.TokensPerSecond!.Value - 100) < 0.01 && Math.Abs(turnA.ModelTokensPerSecond!.Value - 250) < 0.01
-            && Math.Abs(turnA.PureTokensPerSecond!.Value - 500) < 0.01,
-            "a DSH chat: TPS over the turn, 모델 over its requests from their step start, 생성 from their first piece, both to the message");
-        Check(shownChat.Snapshot!.ContextUsedTokens == 1000 && shownChat.Snapshot.ContextWindowTokens == 1_000_000
-            && shownChat.Snapshot.RingNote == "Deepseek V4.1 Flash\n477K" && Math.Abs(shownChat.Snapshot.ContextFill!.Value - 1000 / 476_837.0) < 1e-12,
-            "the ring: the last request's input with its cache reads against the compaction point (deepseek-flash named V4.1 Flash)");
-        Check(TurnPresentation.Create(shownChat.Snapshot) is { SubLine: "모델 250.00 TPS", SubLine2: "생성 500.00 TPS" } dshShown && dshShown.Secondary.Value == "100.00",
-            "the capsule shows TPS, 모델 and 생성 for DSH");
-        // A new turn runs: the finished one stays, marked running; half a frame is left for the next read.
-        var runningFrame = Frame(Event("turn/start", 30000) + "\n" + Event("step/start", 30100) + "\n");
-        using (var append = new FileStream(logFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
-            append.Write(runningFrame.Concat(Frame(task2).Take(10)).ToArray());
-        Check(harness.Read("긴 문서 요약").Snapshot?.Turn is { Output: 1000, Running: true },
-            "a turn still running keeps the finished one on screen, marked running; a frame being written waits");
-        var rest = Frame(Message(32000, 50) + "\n" + "{\"type\":\"turn/end\",\"seq\":0,\"time\":33000,\"data\":{\"turn\":3,\"reason\":{\"kind\":\"aborted\"}}}\n");
-        File.WriteAllBytes(logFile, Frame(context).Concat(Frame(task1)).Concat(runningFrame).Concat(rest).ToArray());
-        var stopped = harness.Read("긴 문서 요약").Snapshot;
-        Check(stopped?.Turn is { Output: 50, State: "중단", Running: false } && stopped.History?.Turns.Count == 2,
-            "new frames are read on; a turn the user stopped (aborted) reads 중단; the earlier turn moves to the list");
-        File.WriteAllText(profile, "- id: compaction-basic\n  config:\n    auto: false\n");
-        File.SetLastWriteTimeUtc(profile, DateTime.UtcNow.AddMinutes(1));
-        Check(harness.Read("긴 문서 요약").Snapshot?.RingNote == "Deepseek V4.1 Flash\n1M", "a changed profile moves the ring without a new line");
-        Check(harness.Read("두 개") is { Id: null, Error: "같은 제목의 DSH 세션이 여럿임" }
-            && harness.Read("없는 제목") is { Id: null, Error: "현재 화면 제목과 일치하는 DSH 세션 없음" },
-            "a title shared by two chats and a missing one are not guessed");
-        Directory.Delete(dsh, true);
+        var dsh = Path.Combine(Path.GetTempPath(), $"TokenOverlay-dsh-capsule-check-{Guid.NewGuid():N}");
+        try
+        {
+            var projcache = Path.Combine(dsh, "storages", "session_projcache", "sessions");
+            Directory.CreateDirectory(projcache);
+            File.WriteAllText(Path.Combine(projcache, "session-a.json"), Cached("긴 문서 요약"));
+            File.WriteAllText(Path.Combine(projcache, "session-b.json"), Cached("두 개"));
+            File.WriteAllText(Path.Combine(projcache, "c.json"), Cached("두 개"));
+            File.WriteAllText(Path.Combine(projcache, "broken.json"), "{ not json");
+            var chat = Path.Combine(dsh, "sessions", "--C-work--", "session-a");
+            Directory.CreateDirectory(chat);
+            var logFile = Path.Combine(chat, "session.v4.jsonl.zstd");
+            File.WriteAllBytes(logFile, Frame(context).Concat(Frame(task1)).ToArray());
+            var profile = Path.Combine(dsh, "cordis.patch.yml");
+            File.WriteAllText(profile, "- id: compaction-basic\n  config:\n    thresholdRatio: 0.476837158203125\n");
+            var harness = new DeepSeekSessionSource(dsh, profile);
+            var shownChat = harness.Read("긴 문서 요약");
+            Check(shownChat is { Id: "session-a", Error: null, Snapshot: { App: HostApp.DeepSeekHarness, ThreadTitle: "긴 문서 요약", Turn: { Output: 1000, Running: false } turnA } }
+                && Math.Abs(turnA.TokensPerSecond!.Value - 100) < 0.01 && Math.Abs(turnA.ModelTokensPerSecond!.Value - 250) < 0.01
+                && Math.Abs(turnA.PureTokensPerSecond!.Value - 500) < 0.01,
+                "a DSH chat: TPS over the turn, 모델 over its requests from their step start, 생성 from their first piece, both to the message");
+            Check(shownChat.Snapshot!.ContextUsedTokens == 1000 && shownChat.Snapshot.ContextWindowTokens == 1_000_000
+                && shownChat.Snapshot.RingNote == "Deepseek V4.1 Flash\n477K" && Math.Abs(shownChat.Snapshot.ContextFill!.Value - 1000 / 476_837.0) < 1e-12,
+                "the ring: the last request's input with its cache reads against the compaction point (deepseek-flash named V4.1 Flash)");
+            Check(TurnPresentation.Create(shownChat.Snapshot) is { SubLine: "모델 250.00 TPS", SubLine2: "생성 500.00 TPS" } dshShown && dshShown.Secondary.Value == "100.00",
+                "the capsule shows TPS, 모델 and 생성 for DSH");
+            // A new turn runs: the finished one stays, marked running; half a frame is left for the next read.
+            var runningFrame = Frame(Event("turn/start", 30000) + "\n" + Event("step/start", 30100) + "\n");
+            using (var append = new FileStream(logFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                append.Write(runningFrame.Concat(Frame(task2).Take(10)).ToArray());
+            Check(harness.Read("긴 문서 요약").Snapshot?.Turn is { Output: 1000, Running: true },
+                "a turn still running keeps the finished one on screen, marked running; a frame being written waits");
+            var rest = Frame(Message(32000, 50) + "\n" + "{\"type\":\"turn/end\",\"seq\":0,\"time\":33000,\"data\":{\"turn\":3,\"reason\":{\"kind\":\"aborted\"}}}\n");
+            File.WriteAllBytes(logFile, Frame(context).Concat(Frame(task1)).Concat(runningFrame).Concat(rest).ToArray());
+            var stopped = harness.Read("긴 문서 요약").Snapshot;
+            Check(stopped?.Turn is { Output: 50, State: "중단", Running: false } && stopped.History?.Turns.Count == 2,
+                "new frames are read on; a turn the user stopped (aborted) reads 중단; the earlier turn moves to the list");
+            File.WriteAllText(profile, "- id: compaction-basic\n  config:\n    auto: false\n");
+            File.SetLastWriteTimeUtc(profile, DateTime.UtcNow.AddMinutes(1));
+            Check(harness.Read("긴 문서 요약").Snapshot?.RingNote == "Deepseek V4.1 Flash\n1M", "a changed profile moves the ring without a new line");
+            Check(harness.Read("두 개") is { Id: null, Error: "같은 제목의 DSH 세션이 여럿임" }
+                && harness.Read("없는 제목") is { Id: null, Error: "현재 화면 제목과 일치하는 DSH 세션 없음" },
+                "a title shared by two chats and a missing one are not guessed");
+        }
+        finally
+        {
+            try { if (Directory.Exists(dsh)) Directory.Delete(dsh, recursive: true); }
+            catch { }
+        }
+
+        // Regression: a frame whose header passes FrameEnds but whose Zstd payload fails must not advance _consumed past it.
+        var corruptDir = Path.Combine(Path.GetTempPath(), "TokenOverlay-dsh-corrupt-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var cProj = Path.Combine(corruptDir, "storages", "session_projcache", "sessions");
+            var cChat = Path.Combine(corruptDir, "sessions", "--C-work--", "session-corrupt");
+            Directory.CreateDirectory(cProj);
+            Directory.CreateDirectory(cChat);
+            File.WriteAllText(Path.Combine(cProj, "session-corrupt.json"), Cached("손상 프레임 복구"));
+            var cLog = Path.Combine(cChat, "session.v4.jsonl.zstd");
+            var goodPrefix = Frame(context).Concat(Frame(task1)).ToArray();
+            // Valid zstd frame header + last compressed block header (size 16) with corrupt payload bytes.
+            byte[] corruptFrame = [0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x20, 0x85, 0x00, 0x00,
+                0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+            Check(DeepSeekEvents.FrameEnds(corruptFrame) is [25], "corrupt frame fixture passes FrameEnds boundary walk");
+            File.WriteAllBytes(cLog, goodPrefix.Concat(corruptFrame).ToArray());
+            var cSource = new DeepSeekSessionSource(corruptDir, Path.Combine(corruptDir, "missing.yml"));
+            var firstRead = cSource.Read("손상 프레임 복구");
+            Check(firstRead is { Id: "session-corrupt", Error: null, Snapshot.Turn: { Output: 1000, Running: false } },
+                "valid frames before a corrupt frame are still decoded");
+            // Replace corrupt frame with a valid (longer) frame without shrinking the file: _consumed must retry from end of goodPrefix.
+            var goodNext = Frame(task2);
+            Check(goodNext.Length > corruptFrame.Length, "replacement frame is longer so file truncation reset does not fire");
+            File.WriteAllBytes(cLog, goodPrefix.Concat(goodNext).ToArray());
+            var recovered = cSource.Read("손상 프레임 복구");
+            Check(recovered is { Id: "session-corrupt", Error: null, Snapshot: { Turn: { Output: 300, Running: false }, History.Turns.Count: 2 } },
+                "_consumed only advances to the last Zstd-decoded frame so a repaired frame is never permanently lost");
+        }
+        finally
+        {
+            try { if (Directory.Exists(corruptDir)) Directory.Delete(corruptDir, true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
 
         // This PC's real sessions (numbers only): each one's last finished task as the overlay counts it.
         var real = new List<object>();

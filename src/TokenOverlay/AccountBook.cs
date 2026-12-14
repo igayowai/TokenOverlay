@@ -265,8 +265,7 @@ internal sealed class AccountProbe
     public (string? Key, bool App) ClaudeInUse()
     {
         var config = _claudeConfigs().Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
-        if (config is not null && Read(config, root =>
-                (root.TryGetProperty("lastKnownAccountUuid", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null, null)).Key is { } key)
+        if (config is not null && Read(config, root => (Text(root, "lastKnownAccountUuid"), null)).Key is { } key)
             return (key, true);
         return (ClaudeCode().Key, false);
     }
@@ -280,7 +279,8 @@ internal sealed class AccountProbe
         (root.TryGetProperty("tokens", out var tokens) && tokens.ValueKind == JsonValueKind.Object ? Text(tokens, "account_id") : null, null)).Key;
 
     private static string? Text(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text ? text : null;
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+        && value.GetString() is { } text && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
 
     private (string? Key, string? Org) Read(string path, Func<JsonElement, (string? Id, string? Org)> pick)
     {
@@ -293,7 +293,7 @@ internal sealed class AccountProbe
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var doc = JsonDocument.Parse(stream);
             var (id, org) = doc.RootElement.ValueKind == JsonValueKind.Object ? pick(doc.RootElement) : (null, null);
-            var result = (id is null ? null : AccountBook.Key(id), org is null ? null : AccountBook.Key(org));
+            var result = (string.IsNullOrWhiteSpace(id) ? null : AccountBook.Key(id), string.IsNullOrWhiteSpace(org) ? null : AccountBook.Key(org));
             _cache[path] = (info.LastWriteTimeUtc, info.Length, result.Item1, result.Item2);
             return result;
         }

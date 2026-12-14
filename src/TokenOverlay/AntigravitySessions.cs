@@ -219,8 +219,8 @@ internal sealed class AntigravitySource
     private readonly string _home;
     private string? _conversationId;
     private long _version;
-    // The shown conversation: its files' sizes and times and its status when last read, and what was read.
-    private (string Id, long Db, DateTime DbAt, long Wal, DateTime WalAt, string Status) _probe;
+    // The shown conversation: its title, files' sizes and times and its status when last read, and what was read.
+    private (string Id, string Title, long Db, DateTime DbAt, long Wal, DateTime WalAt, string Status) _probe;
     private TokenSnapshot? _snapshot;
     // Per model enum, from gen rows: its model id and Antigravity's context budget for it; the gen rows read so far.
     private readonly Dictionary<long, (string? Name, long Budget)> _models = new();
@@ -335,7 +335,7 @@ internal sealed class AntigravitySource
 
             var db = new FileInfo(database);
             var wal = new FileInfo(database + "-wal");
-            var probe = (id, db.Length, db.LastWriteTimeUtc, wal.Exists ? wal.Length : 0, wal.Exists ? wal.LastWriteTimeUtc : default, status);
+            var probe = (id, title, db.Length, db.LastWriteTimeUtc, wal.Exists ? wal.Length : 0, wal.Exists ? wal.LastWriteTimeUtc : default, status);
             if (probe == _probe && _snapshot is not null) return (id, _snapshot, null);
 
             var steps = new List<AntigravityStep>();
@@ -448,7 +448,8 @@ internal sealed class AntigravitySource
     }
 
     // The newest gen row's context count; its index and length come without reading the row, so the row itself
-    // (0.2–2.6 MB, the count near its end) is read only when either changed.
+    // (0.2–2.6 MB, the count near its end) is read only when either changed. Also extracts model metadata from
+    // that already-read row when ReadModels skipped it (≥256 KB), without overwriting small-row entries.
     private long? ReadContext(IntPtr handle, string id)
     {
         long idx = -1, length = 0;
@@ -459,7 +460,12 @@ internal sealed class AntigravitySource
         {
             long context = 0;
             OpenCodeSource.Sqlite.Query(handle, "select data from gen_metadata where idx = ?1", s => OpenCodeSource.Sqlite.Bind(s, 1, idx),
-                s => context = ContextIn(OpenCodeSource.Sqlite.Blob(s, 0)) ?? 0);
+                s =>
+                {
+                    var blob = OpenCodeSource.Sqlite.Blob(s, 0);
+                    context = ContextIn(blob) ?? 0;
+                    if (ModelIn(blob) is { } model) RememberIfMissing(model);
+                });
             _genContext = (id, idx, length, context);
         }
         return _genContext.Context > 0 ? _genContext.Context : null;
@@ -473,6 +479,14 @@ internal sealed class AntigravitySource
     {
         _models.TryGetValue(model.Enum, out var known);
         _models[model.Enum] = (model.Name ?? known.Name, model.Budget > 0 ? model.Budget : known.Budget);
+    }
+
+    private void RememberIfMissing((long Enum, string? Name, long Budget) model)
+    {
+        if (_models.TryGetValue(model.Enum, out var known))
+            _models[model.Enum] = (known.Name ?? model.Name, known.Budget > 0 ? known.Budget : model.Budget);
+        else
+            _models[model.Enum] = (model.Name, model.Budget);
     }
 
     // A gen row's model: its enum (1.3), id (1.19) and context budget (1.9.10.4).

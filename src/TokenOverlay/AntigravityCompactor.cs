@@ -22,6 +22,8 @@ internal sealed class AntigravityCompactor : IDisposable
     internal static readonly TimeSpan Quiet = TimeSpan.FromMinutes(10);
     internal static readonly TimeSpan Late = TimeSpan.FromMinutes(20);
     internal const int Checkpoint = 23;
+    internal static readonly TimeSpan HistoryRetention = TimeSpan.FromHours(24);
+    internal const int HistoryMaxEntries = 500;
     private static readonly TimeSpan Every = TimeSpan.FromMinutes(1);
     private const string Method = "exa.language_server_pb.LanguageServerService/SendUserCascadeMessage";
     private const string Body = "{{\"cascadeId\":{0},\"items\":[{{\"item\":{{\"slashCommand\":{{\"info\":"
@@ -29,15 +31,25 @@ internal sealed class AntigravityCompactor : IDisposable
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(20) };
 
     private readonly string _home;
+    private readonly Func<string, string>? _customSend;
     private System.Threading.Timer? _timer;
     private int _busy;
+    private volatile bool _enabled = true;
     // Per chat, its newest step when a compaction was sent: one try per quiet spell, a failed one is not repeated.
-    private readonly Dictionary<string, long> _sent = new(StringComparer.Ordinal);
+    internal readonly Dictionary<string, (long NewestIdx, DateTimeOffset At)> _sent = new(StringComparer.Ordinal);
+    // Per chat, its newest step when "no server file" was logged: avoids log spam while still retrying if the server appears.
+    internal readonly Dictionary<string, (long NewestIdx, DateTimeOffset At)> _noServerLogged = new(StringComparer.Ordinal);
 
-    public AntigravityCompactor(string? home = null) => _home = home ?? AntigravitySource.DefaultHome;
+    public AntigravityCompactor(string? home = null) : this(home, null) { }
+
+    internal AntigravityCompactor(string? home, Func<string, string>? send)
+    {
+        _home = home ?? AntigravitySource.DefaultHome;
+        _customSend = send;
+    }
 
     // The tray menu's switch (settings, on by default); off, the scan reads and sends nothing.
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get => _enabled; set => _enabled = value; }
 
     public void Start() => _timer ??= new System.Threading.Timer(_ => Scan(), null, TimeSpan.FromSeconds(40), Every);
 
@@ -78,22 +90,36 @@ internal sealed class AntigravityCompactor : IDisposable
     internal static string RequestBody(string conversationId) =>
         string.Format(CultureInfo.InvariantCulture, Body, JsonSerializer.Serialize(conversationId));
 
-    public void Scan()
+    public void Scan() => Scan(DateTimeOffset.UtcNow);
+
+    internal void Scan(DateTimeOffset now)
     {
         if (!Enabled || Interlocked.Exchange(ref _busy, 1) != 0) return;
         try
         {
-            var now = DateTimeOffset.UtcNow;
             foreach (var (id, status, notFullyIdle) in Candidates(now))
             {
+                if (!Enabled) break;
                 // The context (a read of the newest gen row, up to a few MB) only once all else says due.
                 var read = ReadChat(id, tail => Due(status, notFullyIdle, tail, long.MaxValue, now));
                 if (read is not { } chat) continue;
                 if (!Due(status, notFullyIdle, chat.Tail, chat.Context, now)) continue;
-                if (_sent.TryGetValue(id, out var at) && at == chat.Tail.NewestIdx) continue;
-                _sent[id] = chat.Tail.NewestIdx;
+                if (_sent.TryGetValue(id, out var at) && at.NewestIdx == chat.Tail.NewestIdx) continue;
+                if (!Enabled) break;
                 var quiet = (now - DateTimeOffset.FromUnixTimeMilliseconds(chat.Tail.LastAtMs)).TotalMinutes;
-                var result = Send(id);
+                var result = _customSend is not null ? _customSend(id) : Send(id);
+                if (result == "no server file")
+                {
+                    if (!_noServerLogged.TryGetValue(id, out var loggedAt) || loggedAt.NewestIdx != chat.Tail.NewestIdx)
+                    {
+                        _noServerLogged[id] = (chat.Tail.NewestIdx, now);
+                        DiagnosticLog.Info("antigravity-compact",
+                            $"{Short(id)} context {chat.Context} quiet {quiet:0.0} min → {result}");
+                    }
+                    continue;
+                }
+                _noServerLogged.Remove(id);
+                _sent[id] = (chat.Tail.NewestIdx, now);
                 DiagnosticLog.Info("antigravity-compact",
                     $"{Short(id)} context {chat.Context} quiet {quiet:0.0} min → {result}");
             }
@@ -102,7 +128,27 @@ internal sealed class AntigravityCompactor : IDisposable
         {
             DiagnosticLog.Info("antigravity-compact", "scan skipped: " + e.GetType().Name);
         }
-        finally { Volatile.Write(ref _busy, 0); }
+        finally
+        {
+            PruneHistory(now);
+            Volatile.Write(ref _busy, 0);
+        }
+    }
+
+    internal void PruneHistory(DateTimeOffset now)
+    {
+        Prune(_sent, now);
+        Prune(_noServerLogged, now);
+    }
+
+    private static void Prune(Dictionary<string, (long NewestIdx, DateTimeOffset At)> map, DateTimeOffset now)
+    {
+        foreach (var key in map.Where(kv => now - kv.Value.At > HistoryRetention).Select(kv => kv.Key).ToArray())
+            map.Remove(key);
+        if (map.Count <= HistoryMaxEntries) return;
+        var excess = map.Count - HistoryMaxEntries;
+        foreach (var key in map.OrderBy(kv => kv.Value.At).Take(excess).Select(kv => kv.Key).ToArray())
+            map.Remove(key);
     }
 
     // For --antigravity-compact-probe: each recent chat's reading and verdict, nothing sent.
@@ -165,10 +211,24 @@ internal sealed class AntigravityCompactor : IDisposable
         try
         {
             var steps = new List<AntigravityStep>();
-            if (!OpenCodeSource.Sqlite.Query(handle, "select idx, step_type, metadata from steps order by idx desc limit 60", null,
+            if (!OpenCodeSource.Sqlite.Query(handle, "select idx, step_type, metadata from steps order by idx desc limit 250", null,
                     s => steps.Add(new AntigravityStep(OpenCodeSource.Sqlite.Long(s, 0) ?? 0, (int)(OpenCodeSource.Sqlite.Long(s, 1) ?? 0),
                         OpenCodeSource.Sqlite.Blob(s, 2)))))
                 return null;
+            if (steps.Count > 0 && !steps.Any(s => s.Type is AntigravitySteps.UserInput or AntigravitySteps.PlannerResponse))
+            {
+                var oldestIdx = steps[^1].Index;
+                OpenCodeSource.Sqlite.Query(handle,
+                    "select idx, step_type, metadata from steps where idx < ?1 and step_type in (?2, ?3) order by idx desc limit 1",
+                    s =>
+                    {
+                        OpenCodeSource.Sqlite.Bind(s, 1, oldestIdx);
+                        OpenCodeSource.Sqlite.Bind(s, 2, AntigravitySteps.UserInput);
+                        OpenCodeSource.Sqlite.Bind(s, 3, AntigravitySteps.PlannerResponse);
+                    },
+                    s => steps.Add(new AntigravityStep(OpenCodeSource.Sqlite.Long(s, 0) ?? 0, (int)(OpenCodeSource.Sqlite.Long(s, 1) ?? 0),
+                        OpenCodeSource.Sqlite.Blob(s, 2))));
+            }
             if (TailOf(steps) is not { } tail || !worth(tail)) return null;
             long context = 0;
             OpenCodeSource.Sqlite.Query(handle, "select data from gen_metadata order by idx desc limit 1", null,
@@ -204,7 +264,7 @@ internal sealed class AntigravityCompactor : IDisposable
             using var response = Client.Send(request);
             return "HTTP " + (int)response.StatusCode;
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException)
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or UriFormatException)
         {
             return e.GetType().Name;
         }
@@ -217,17 +277,18 @@ internal sealed class AntigravityCompactor : IDisposable
     {
         var folder = Path.Combine(home, "daemon");
         if (!Directory.Exists(folder)) return null;
-        var newest = new DirectoryInfo(folder).GetFiles("hub_*.json").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
-        if (newest is null) return null;
         try
         {
+            var newest = new DirectoryInfo(folder).GetFiles("hub_*.json").OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
+            if (newest is null) return null;
             using var doc = JsonDocument.Parse(File.ReadAllText(newest.FullName));
             var root = doc.RootElement;
-            return root.TryGetProperty("httpPort", out var p) && p.TryGetInt32(out var port) && port > 0
-                && root.TryGetProperty("csrfToken", out var t) && t.GetString() is { Length: > 0 } token
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("httpPort", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var port) && port is > 0 and <= 65535
+                && root.TryGetProperty("csrfToken", out var t) && t.ValueKind == JsonValueKind.String && t.GetString() is { Length: > 0 } token
                 ? (port, token) : null;
         }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             return null;
         }

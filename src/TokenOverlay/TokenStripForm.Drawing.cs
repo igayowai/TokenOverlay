@@ -125,6 +125,10 @@ internal sealed partial class TokenStripForm
                 DrawMeter(graphics, layout.CpuBarBounds, _cpuFill, CpuBlue, layout);
                 DrawMeter(graphics, layout.RamBarBounds, _ramFill, RamPurple, layout);
                 DrawMeter(graphics, layout.PageBarBounds, _gpu?.Fill, PageGreen, layout, GpuReading.Label(_gpu));
+                var captions = MeterHardware.Labels;
+                DrawMeterCaption(graphics, layout.CpuBarBounds, captions[0], layout);
+                DrawMeterCaption(graphics, layout.RamBarBounds, captions[1], layout);
+                DrawMeterCaption(graphics, layout.PageBarBounds, captions[2], layout);
                 if (!layout.TopLineBounds.IsEmpty) DrawTopLine(graphics, layout, metrics);
             }
             // A line where the module meets the capsule: the ring (with its lines) is its own module, not part of the
@@ -238,30 +242,47 @@ internal sealed partial class TokenStripForm
                     var workerTop = claudeBottom + measured.ExtraGap;
                     DrawRightLine(_presentation.WorkerLine!, workerTop, measured.SubHeight, labelAtLeft: true,
                         valueColor: ValueColorFor(_presentation.Secondary));
-                    // Each row: a provider at the left, clipped before the rate drawn at the right of it.
-                    void Rows((string Left, string Right)[] rows)
+                    // Each row: a provider/model at the left (wrapping onto two lines when long), clipped before the rate drawn at the right of it.
+                    int Rows(IReadOnlyList<MeasuredWorkerRow> rows, int startY)
                     {
-                        foreach (var (provider, rate) in rows)
+                        var y = startY;
+                        foreach (var row in rows)
                         {
-                            workerTop += measured.SubHeight + measured.LineGap;
-                            var rowLeft = rate.Length > 0 ? DrawRightLine(rate, workerTop, measured.SubHeight) - measured.Gap : content.Right;
-                            if (provider.Length > 0)
-                                TextRenderer.DrawText(graphics, provider, measuredLabel,
-                                    new Rectangle(content.Left, workerTop + drop, Math.Max(0, rowLeft - content.Left), measured.SubHeight), _palette.Label,
-                                    AutoCapsule.Flags | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                            y += measured.LineGap;
+                            if (row.Lines.Length <= 1)
+                            {
+                                var rowLeft = row.Right.Length > 0 ? DrawRightLine(row.Right, y, measured.SubHeight) - measured.Gap : content.Right;
+                                if (row.Lines.Length == 1)
+                                    TextRenderer.DrawText(graphics, row.Lines[0], measuredLabel,
+                                        new Rectangle(content.Left, y + drop, Math.Max(0, rowLeft - content.Left), measured.SubHeight), _palette.Label,
+                                        AutoCapsule.Flags | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                            }
+                            else
+                            {
+                                var rateTop = y + (row.Height - measured.SubHeight) / 2;
+                                var rowLeft = row.Right.Length > 0 ? DrawRightLine(row.Right, rateTop, measured.SubHeight) - measured.Gap : content.Right;
+                                var labelWidth = Math.Max(0, rowLeft - content.Left);
+                                var lineHeight = measured.LabelHeight > 0 ? measured.LabelHeight : measured.SubHeight;
+                                var textTop = y + (row.Height - (row.Lines.Length * lineHeight)) / 2;
+                                for (var i = 0; i < row.Lines.Length; i++)
+                                    TextRenderer.DrawText(graphics, row.Lines[i], measuredLabel,
+                                        new Rectangle(content.Left, textTop + (i * lineHeight), labelWidth, lineHeight), _palette.Label,
+                                        AutoCapsule.Flags | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                            }
+                            y += row.Height;
                         }
+                        return y;
                     }
-                    Rows(AutoCapsule.WorkerRows(_presentation));
+                    var blockBottom = Rows(measured.WorkerRows, workerTop + measured.SubHeight);
                     // A Paseo top agent's total, under one more divider, drawn like the block above it.
                     if (measured.TotalGap > 0 && _presentation.TotalLine is { } totalLine)
                     {
-                        var blockBottom = workerTop + measured.SubHeight;
                         var totalDivider = blockBottom + measured.TotalGap / 2;
                         graphics.DrawLine(dividerPen, content.Left, totalDivider, content.Right, totalDivider);
                         workerTop = blockBottom + measured.TotalGap;
                         DrawRightLine(totalLine, workerTop, measured.SubHeight, labelAtLeft: true,
                             valueColor: ValueColorFor(_presentation.Secondary));
-                        Rows(AutoCapsule.TotalRows(_presentation));
+                        _ = Rows(measured.TotalRows, workerTop + measured.SubHeight);
                     }
                 }
                 // The cache note at the lower left, on the lowest rate line (생성).
@@ -471,10 +492,10 @@ internal sealed partial class TokenStripForm
         _loginLine = Rectangle.Empty;
         if (ShowHistory && _presentation.HasHistoryPanel)
         {
-            // No chat known yet: only the footer (the weekly line), under its own header.
+            // Panel header names the topmost section: first Go table, then recent turns, then Claude sessions, else weekly usage.
             var sessions = _presentation.Sessions;
-            var title = _presentation.History.Count > 0 ? _presentation.HistoryTitle
-                : _presentation.GoTables is [var goTable, ..] ? goTable.Title
+            var title = _presentation.GoTables is [var goTable, ..] ? goTable.Title
+                : _presentation.History.Count > 0 ? _presentation.HistoryTitle
                 : sessions is not null ? "Claude 캐시 세션" : "주간 사용량";
             TextRenderer.DrawText(graphics, HistoryPinned ? title + " · 고정됨" : title, headerFont,
                 new Rectangle(content.Left, content.Top, content.Width, headerHeight), _palette.Value, TextFlags);
@@ -561,15 +582,18 @@ internal sealed partial class TokenStripForm
                 TextRenderer.DrawText(graphics, text, headerFont,
                     new Rectangle(content.Left, y, content.Width, layout.ExpandedRowHeight), _palette.Value, TextFlags);
             }
-            // OpenCode Go on top under the panel's title, then OpenAI under a title row of its own.
-            // OpenAI on top under the panel's title, then OpenCode Go under a title row of its own when OpenAI is above it.
-            if (history.Count > 0) Table(0, _presentation.HistoryHeader, history);
-            // Each OpenCode Go account's table, the second account on top; each one under another under its own title.
+            // Each OpenCode Go account's table on top (newest account first); each one after the first gets its own title row.
             for (var index = 0; index < _presentation.GoTables.Count; index++)
             {
                 var go = _presentation.GoTables[index];
                 if (_presentation.GoTitle(index)) Section(_presentation.GoTop(index) - 1, go.Title);
                 Table(_presentation.GoTop(index), go.Header ?? _presentation.HistoryHeader, go.Rows);
+            }
+            // Recent turns sit below Go's tables (under a title row of their own when Go is above them).
+            if (history.Count > 0)
+            {
+                if (_presentation.TurnTitle) Section(_presentation.TurnTop - 1, _presentation.HistoryTitle);
+                Table(_presentation.TurnTop, _presentation.HistoryHeader, history);
             }
             // Under the tables the sessions are their own section.
             if (_presentation.SessionTitle) Section(_presentation.TableRows, "Claude 캐시 세션");
@@ -941,6 +965,26 @@ internal sealed partial class TokenStripForm
         if (!string.IsNullOrEmpty(top)) Draw(top, TextFormatFlags.Top);
     }
 
+    // Spec caption centred under a meter bar (auto-shrinks down to 78% / 6px, tail-truncates as fallback).
+    private void DrawMeterCaption(Graphics graphics, IntRect bar, string caption, OverlayLayoutResult layout)
+    {
+        if (bar.IsEmpty || string.IsNullOrEmpty(caption)) return;
+        using var baseFont = AutoCapsule.MeterCaptionFont(layout.Dpi, layout.ScalePercent);
+        var bleed = OverlayLayoutCalculator.ScaleOverlayDip(2, layout.Dpi, layout.ScalePercent);
+        var boxWidth = bar.Width + bleed;
+        var natural = TextRenderer.MeasureText(graphics, caption, baseFont, Size.Empty, AutoCapsule.Flags).Width;
+        var minSize = Math.Max(6f, baseFont.Size * 0.78f);
+        using var fitted = natural > boxWidth && boxWidth > 0
+            ? new Font(baseFont.FontFamily, Math.Max(minSize, baseFont.Size * boxWidth / natural), baseFont.Style, baseFont.Unit)
+            : null;
+        var font = fitted ?? baseFont;
+        var baseHeight = TextRenderer.MeasureText(graphics, "32GB", baseFont, Size.Empty, AutoCapsule.Flags).Height;
+        var top = bar.Bottom + OverlayLayoutCalculator.ScaleOverlayDip(AutoCapsule.MeterCaptionGapDip, layout.Dpi, layout.ScalePercent);
+        var rect = new Rectangle(bar.Left - bleed / 2, top, boxWidth, baseHeight);
+        TextRenderer.DrawText(graphics, caption, font, rect, _palette.Label,
+            AutoCapsule.Flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+
     // The CPU line: small text in the label colour from the meters' left edge, cut with "…" when too long, over a
     // divider like the one between the meters' row and the capsule.
     private void DrawTopLine(Graphics graphics, OverlayLayoutResult layout, OverlayRenderMetrics metrics)
@@ -951,70 +995,85 @@ internal sealed partial class TokenStripForm
         var left = layout.CpuBarBounds.IsEmpty ? area.Left + metrics.CapsuleRadius : layout.CpuBarBounds.Left;
         var text = Rectangle.FromLTRB(left, area.Top + margin * 3 / 2, area.Right - metrics.CapsuleRadius, area.Bottom - margin * 3 / 2);
         using var font = AutoCapsule.TopLineFont(layout.Dpi, layout.ScalePercent);
+        using var boldFont = new Font(font, FontStyle.Bold);
         var gap = Math.Max(2, margin);
         // Two lines (2026-11-15, the user: "줄 하나 늘려서 CPU 사용량 1등하고 2등"), the busiest first, each half the height.
         var rows = _topRows.Count > 0 ? _topRows : [new CpuTop.TopRow("CPU 재는 중…", null, null)];
         var height = text.Height / TopRowCount;
         for (var i = 0; i < rows.Count && i < TopRowCount; i++)
-            DrawTopRow(graphics, text with { Y = text.Top + i * height, Height = height }, rows[i], font, gap,
-                ref _topLogoImages[i], ref _topLauncherImages[i], ref _topSessionImages[i]);
+            DrawTopRow(graphics, text with { Y = text.Top + i * height, Height = height }, rows[i], font, boldFont, gap,
+                ref _topLogoImages[i], ref _topHostImages[i], ref _topLauncherImages[i], ref _topSessionImages[i]);
         using var divider = new Pen(Color.FromArgb(110, _palette.Label), Math.Max(1f, metrics.StrokeWidth));
         graphics.DrawLine(divider, area.Left + metrics.CapsuleRadius, area.Bottom, area.Right - metrics.CapsuleRadius, area.Bottom);
     }
 
-    // One CPU line: who started it, its program, its share and its session, cut with "…" when too long.
-    private void DrawTopRow(Graphics graphics, Rectangle text, CpuTop.TopRow row, Font font, int gap,
-        ref (string Path, int Size, Bitmap? Image)? logoImage, ref (string Path, int Size, Bitmap? Image)? launcherImage,
-        ref (string Path, int Size, Bitmap? Image)? sessionImage)
+    // One CPU line: leading bold share, optional host app icon (Paseo), who started it (app icon or word), runtime
+    // icon (when unnamed), Claude badge before a Claude session's name when another app ran the work, then the
+    // remaining text cut with "…" when too long.
+    private void DrawTopRow(Graphics graphics, Rectangle text, CpuTop.TopRow row, Font font, Font boldFont, int gap,
+        ref (string Path, int Size, Bitmap? Image)? logoImage, ref (string Path, int Size, Bitmap? Image)? hostImage,
+        ref (string Path, int Size, Bitmap? Image)? launcherImage, ref (string Path, int Size, Bitmap? Image)? sessionImage)
     {
         var line = row.Text;
-        var space = line.IndexOf(' ');
-        // Who started it (2026-11-15): the app's own icon, whole, as tall as the text, in place of its word; the word
+        string? FirstWord() => line.Length == 0 ? null : line.IndexOf(' ') is var sp and >= 0 ? line[..sp] : line;
+        void DropFirstWord() => line = line.IndexOf(' ') is var sp and >= 0 ? line[(sp + 1)..] : "";
+        void DrawWord(string word, Font wordFont)
+        {
+            if (text.Width <= 0) return;
+            TextRenderer.DrawText(graphics, word, wordFont, text, _palette.Label, AutoCapsule.Flags | TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            var width = TextRenderer.MeasureText(graphics, word + " ", wordFont, Size.Empty, AutoCapsule.Flags).Width;
+            text = Rectangle.FromLTRB(Math.Min(text.Right, text.Left + width), text.Top, text.Right, text.Bottom);
+        }
+        void DrawLauncherToken(string word, string? file, ref (string Path, int Size, Bitmap? Image)? cache)
+        {
+            if (file is not null && TopLogo(ref cache, file, font.Height, whole: true) is { } app)
+            {
+                if (text.Width >= app.Width)
+                {
+                    graphics.DrawImageUnscaled(app, text.Left, text.Top + (text.Height - app.Height) / 2);
+                    text = Rectangle.FromLTRB(Math.Min(text.Right, text.Left + app.Width + gap), text.Top, text.Right, text.Bottom);
+                }
+            }
+            else DrawWord(word, font);
+            DropFirstWord();
+        }
+        // 1) Leading share word (e.g. "15%"), drawn bold so long names never truncate it.
+        if (FirstWord() is { } share && CpuTop.IsShareWord(share))
+        {
+            DrawWord(share, boldFont);
+            DropFirstWord();
+        }
+        // 2) Optional outer host icon (Paseo hosting an agent launcher).
+        if ((row.HasHost || row.HostLogo is not null) && FirstWord() is { } hostWord && CpuTop.LauncherWord(hostWord) is not null)
+            DrawLauncherToken(hostWord, row.HostLogo, ref hostImage);
+        // 3) Who started it (2026-11-15): the app's own icon, whole, as tall as the text, in place of its word; the word
         // when the app gives none.
-        if (space > 0 && CpuTop.LauncherWord(line[..space]) is not null)
+        if (FirstWord() is { } launcherWord && CpuTop.LauncherWord(launcherWord) is not null)
+            DrawLauncherToken(launcherWord, row.LauncherLogo, ref launcherImage);
+        // 4) A program shown by its logo (Python, the user's ask on 2026-11-10): its file's icon, as tall as the text,
+        // in place of its name (only for unnamed rows where row.Logo is provided). Without the icon the name stays.
+        if (row.Logo is { } logo && FirstWord() is { } procWord && CpuTop.HasLogo(procWord)
+            && TopLogo(ref logoImage, logo, font.Height, whole: !CpuTop.IsPython(procWord)) is { } image)
         {
-            var word = line[..space];
-            if (row.LauncherLogo is { } file && TopLogo(ref launcherImage, file, font.Height, whole: true) is { } app)
+            if (text.Width >= image.Width)
             {
-                graphics.DrawImageUnscaled(app, text.Left, text.Top + (text.Height - app.Height) / 2);
-                text = Rectangle.FromLTRB(text.Left + app.Width + gap, text.Top, text.Right, text.Bottom);
+                graphics.DrawImageUnscaled(image, text.Left, text.Top + (text.Height - image.Height) / 2);
+                text = Rectangle.FromLTRB(Math.Min(text.Right, text.Left + image.Width + gap), text.Top, text.Right, text.Bottom);
             }
-            else
-            {
-                TextRenderer.DrawText(graphics, word, font, text, _palette.Label, AutoCapsule.Flags | TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-                var width = TextRenderer.MeasureText(graphics, word + " ", font, Size.Empty, AutoCapsule.Flags).Width;
-                text = Rectangle.FromLTRB(Math.Min(text.Right, text.Left + width), text.Top, text.Right, text.Bottom);
-            }
-            line = line[(space + 1)..];
-            space = line.IndexOf(' ');
+            DropFirstWord();
         }
-        // A program shown by its logo (Python, the user's ask on 2026-11-10): its file's icon, as tall as the text, in
-        // place of its name. Without the icon the name stays.
-        if (row.Logo is { } logo && space > 0 && CpuTop.HasLogo(line[..space])
-            && TopLogo(ref logoImage, logo, font.Height, whole: !CpuTop.IsPython(line[..space])) is { } image)
+        // 5) Claude's icon ahead of a Claude session's name when another app ran the work (2026-11-18, the user's pick):
+        // the session name now sits directly at the start of the remaining line.
+        if (row.SessionLogo is { } claude && line.Length > 0
+            && TopLogo(ref sessionImage, claude, font.Height, whole: true) is { } badge
+            && text.Left + badge.Width + gap + 12 < text.Right)
         {
-            graphics.DrawImageUnscaled(image, text.Left, text.Top + (text.Height - image.Height) / 2);
-            text = Rectangle.FromLTRB(text.Left + image.Width + gap, text.Top, text.Right, text.Bottom);
-            line = line[(space + 1)..];
+            graphics.DrawImageUnscaled(badge, text.Left, text.Top + (text.Height - badge.Height) / 2);
+            text = Rectangle.FromLTRB(text.Left + badge.Width + gap, text.Top, text.Right, text.Bottom);
         }
-        // Claude's icon ahead of a Claude session's name when another app ran the work (2026-11-18, the user's pick):
-        // "48% · ", the icon, then the name.
-        var dot = line.IndexOf(" · ", StringComparison.Ordinal);
-        if (row.SessionLogo is { } claude && dot >= 0 && TopLogo(ref sessionImage, claude, font.Height, whole: true) is { } badge)
-        {
-            var head = line[..(dot + 3)];
-            var width = TextRenderer.MeasureText(graphics, head, font, Size.Empty, AutoCapsule.Flags).Width;
-            // Without room for the icon and some of the name, the line as before.
-            if (text.Left + width + badge.Width + gap < text.Right)
-            {
-                TextRenderer.DrawText(graphics, head, font, text, _palette.Label, AutoCapsule.Flags | TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-                graphics.DrawImageUnscaled(badge, text.Left + width, text.Top + (text.Height - badge.Height) / 2);
-                text = Rectangle.FromLTRB(text.Left + width + badge.Width + gap, text.Top, text.Right, text.Bottom);
-                line = line[(dot + 3)..];
-            }
-        }
-        TextRenderer.DrawText(graphics, line, font, text, _palette.Label,
-            AutoCapsule.Flags | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        if (line.Length > 0 && text.Width > 0)
+            TextRenderer.DrawText(graphics, line, font, text, _palette.Label,
+                AutoCapsule.Flags | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
     }
 
     // The logo from the program file's own icon at this size, read once per file and size; null when the file gives none.

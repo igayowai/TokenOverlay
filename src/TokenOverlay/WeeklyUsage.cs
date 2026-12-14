@@ -193,8 +193,10 @@ internal static class WeeklyUsageMath
     // others: the user's other devices' weighted use by minute ([ms, weight]). With it, a rise in a stretch where this PC
     // and another device both made responses is shared by weight instead of going to this PC whole.
     // people: other people's sides; each window's People has their parts in the same order.
+    // ownWeights: weighted use from the user's other devices belonging to side 0 ("나") when sharing with people.
     public static IReadOnlyList<WeeklyWindow> Windows(IReadOnlyList<WeeklySample> samples, IEnumerable<WeeklyActivity> activity,
-        IEnumerable<long>? presence = null, IEnumerable<(long AtMs, double Weight)>? others = null, IReadOnlyList<WeeklyParty>? people = null)
+        IEnumerable<long>? presence = null, IEnumerable<(long AtMs, double Weight)>? others = null, IReadOnlyList<WeeklyParty>? people = null,
+        IReadOnlyList<(long AtMs, double Weight)>? ownWeights = null)
     {
         var result = new List<WeeklyWindow>();
         if (samples.Count == 0) return result;
@@ -203,7 +205,9 @@ internal static class WeeklyUsageMath
         var sums = new long[sorted.Length + 1];
         for (var i = 0; i < sorted.Length; i++) sums[i + 1] = sums[i] + sorted[i].Tokens;
         long Tokens(long from, long? to) => sums[to is long end ? After(times, end) : sorted.Length] - sums[After(times, from)];
-        var sides = new List<Side> { new(times.Concat(presence ?? []), sorted.Select(a => (a.AtMs, a.Weight))) };
+        var side0Weights = sorted.Select(a => (a.AtMs, a.Weight));
+        if (ownWeights is { Count: > 0 }) side0Weights = side0Weights.Concat(ownWeights);
+        var sides = new List<Side> { new(times.Concat(presence ?? []), side0Weights) };
         if (others is not null)
         {
             var weighted = others.Where(o => o.Weight > 0).ToArray();
@@ -213,7 +217,53 @@ internal static class WeeklyUsageMath
         foreach (var person in people ?? []) sides.Add(new(person.Seen, person.Weights));
         var all = sides.ToArray();
         var credit = new double[all.Length];
-        IReadOnlyList<int>? People() => people is null or [] ? null : credit[firstPerson..].Select(c => (int)Math.Round(c)).ToArray();
+        var hasPeople = people is { Count: > 0 };
+        (int ThisPc, IReadOnlyList<int>? People) SplitParts(int total)
+        {
+            var count = hasPeople ? 1 + (all.Length - firstPerson) : 1;
+            var raw = new double[count];
+            raw[0] = credit[0];
+            if (hasPeople)
+                for (var k = 0; k < all.Length - firstPerson; k++) raw[1 + k] = credit[firstPerson + k];
+            var rounded = new int[count];
+            var sum = 0;
+            for (var i = 0; i < count; i++)
+            {
+                rounded[i] = (int)Math.Round(raw[i]);
+                sum += rounded[i];
+            }
+            var excess = sum - Math.Max(0, total);
+            while (excess > 0)
+            {
+                var pick = -1;
+                var pickResidual = double.PositiveInfinity;
+                for (var i = 0; i < count; i++)
+                {
+                    if (rounded[i] <= 0) continue;
+                    // Smallest residual (raw - rounded) = most rounded up (smallest fractional part among rounded-up entries).
+                    // Break ties by larger rounded share, then later index.
+                    var residual = raw[i] - rounded[i];
+                    if (pick < 0)
+                    {
+                        pick = i;
+                        pickResidual = residual;
+                    }
+                    else
+                    {
+                        var diff = residual - pickResidual;
+                        if (diff < -1e-12 || (Math.Abs(diff) <= 1e-12 && (rounded[i] > rounded[pick] || (rounded[i] == rounded[pick] && i > pick))))
+                        {
+                            pick = i;
+                            pickResidual = residual;
+                        }
+                    }
+                }
+                if (pick < 0) break;
+                rounded[pick]--;
+                excess--;
+            }
+            return (rounded[0], hasPeople ? rounded[1..] : null);
+        }
         void Credit(double amount, long from, long to)
         {
             if (amount > 0 && Shares(all, from, to) is { } shares)
@@ -228,7 +278,8 @@ internal static class WeeklyUsageMath
             var now = samples[i];
             if (now.Percent < before.Percent)
             {
-                result.Add(new WeeklyWindow(start, now.AtMs, before.Percent, (int)Math.Round(credit[0]), Tokens(start, now.AtMs), People: People()));
+                var parts = SplitParts(before.Percent);
+                result.Add(new WeeklyWindow(start, now.AtMs, before.Percent, parts.ThisPc, Tokens(start, now.AtMs), People: parts.People));
                 start = now.AtMs;
                 Array.Clear(credit);
                 // Whatever the new week already shows was spent between the reset and this reading.
@@ -236,12 +287,13 @@ internal static class WeeklyUsageMath
             }
             else Credit(now.Percent - before.Percent, before.AtMs, now.AtMs);
         }
-        result.Add(new WeeklyWindow(start, null, samples[^1].Percent, (int)Math.Round(credit[0]), Tokens(start, null), People: People()));
+        var lastParts = SplitParts(samples[^1].Percent);
+        result.Add(new WeeklyWindow(start, null, samples[^1].Percent, lastParts.ThisPc, Tokens(start, null), People: lastParts.People));
         return result;
     }
 
     // The app's 15-minute record and the overlay's own one-minute readings, as one time line.
-    // A small dip between two close readings is rounding noise between the sources, not a reset.
+    // A small non-zero dip between two close readings is rounding noise between the sources, not a reset.
     public static IReadOnlyList<WeeklySample> Merge(IEnumerable<WeeklySample> first, IEnumerable<WeeklySample> second)
     {
         var merged = new List<WeeklySample>();
@@ -251,7 +303,7 @@ internal static class WeeklyUsageMath
             {
                 var last = merged[^1];
                 if (sample.AtMs == last.AtMs) continue;
-                if (sample.Percent < last.Percent && last.Percent - sample.Percent <= 2 && sample.AtMs - last.AtMs < 10 * 60_000) continue;
+                if (sample.Percent > 0 && sample.Percent < last.Percent && last.Percent - sample.Percent <= 2 && sample.AtMs - last.AtMs < 10 * 60_000) continue;
             }
             merged.Add(sample);
         }
@@ -327,24 +379,40 @@ internal static class WeeklyUsageMath
     }
 
     // Every reading with the derived key of the organization it was read for (AccountBook), oldest first.
-    public static IReadOnlyList<(long At, string? Org, int Percent)> ParseHistoryByOrg(string json)
+    public static IReadOnlyList<(long At, string? Org, int Percent)> ParseHistoryByOrg(string json) =>
+        TryParseHistoryByOrg(json, out var list) ? list : [];
+
+    internal static bool TryParseHistoryByOrg(string json, out IReadOnlyList<(long At, string? Org, int Percent)> result)
     {
-        var list = new List<(long At, string? Org, int Percent)>();
-        using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.ValueKind != JsonValueKind.Object
-            || !doc.RootElement.TryGetProperty("samples", out var samples) || samples.ValueKind != JsonValueKind.Array) return [];
-        foreach (var sample in samples.EnumerateArray())
+        try
         {
-            if (sample.ValueKind != JsonValueKind.Object
-                || !sample.TryGetProperty("t", out var t) || !t.TryGetInt64(out var at)
-                || !sample.TryGetProperty("u", out var u) || u.ValueKind != JsonValueKind.Object
-                || !u.TryGetProperty("sd", out var sd) || sd.ValueKind != JsonValueKind.Number) continue;
-            var org = sample.TryGetProperty("org", out var o) && o.ValueKind == JsonValueKind.String && o.GetString() is { Length: > 0 } raw
-                ? AccountProbe.OrgKey(raw) : null;
-            list.Add((at, org, (int)Math.Round(sd.GetDouble())));
+            var list = new List<(long At, string? Org, int Percent)>();
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("samples", out var samples) || samples.ValueKind != JsonValueKind.Array)
+            {
+                result = [];
+                return false;
+            }
+            foreach (var sample in samples.EnumerateArray())
+            {
+                if (sample.ValueKind != JsonValueKind.Object
+                    || !sample.TryGetProperty("t", out var t) || t.ValueKind != JsonValueKind.Number || !t.TryGetInt64(out var at)
+                    || !sample.TryGetProperty("u", out var u) || u.ValueKind != JsonValueKind.Object
+                    || !u.TryGetProperty("sd", out var sd) || sd.ValueKind != JsonValueKind.Number || !sd.TryGetDouble(out var pct)) continue;
+                var org = sample.TryGetProperty("org", out var o) && o.ValueKind == JsonValueKind.String && o.GetString() is { Length: > 0 } raw
+                    ? AccountProbe.OrgKey(raw) : null;
+                list.Add((at, org, (int)Math.Round(pct)));
+            }
+            list.Sort((a, b) => a.At.CompareTo(b.At));
+            result = list;
+            return true;
         }
-        list.Sort((a, b) => a.At.CompareTo(b.At));
-        return list;
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
+        {
+            result = [];
+            return false;
+        }
     }
 
     // One session-log line → the response it records, or null. Key: one response is logged once per content block.
@@ -433,12 +501,12 @@ internal static class ClaudeUsageApi
                 || !oauth.TryGetProperty("accessToken", out var token) || token.ValueKind != JsonValueKind.String
                 || string.IsNullOrWhiteSpace(token.GetString()))
                 return (null, NoLogin);
-            if (oauth.TryGetProperty("expiresAt", out var expires) && expires.TryGetInt64(out var at)
+            if (oauth.TryGetProperty("expiresAt", out var expires) && expires.ValueKind == JsonValueKind.Number && expires.TryGetInt64(out var at)
                 && at <= now.ToUnixTimeMilliseconds() + 30_000)
                 return (null, "로그인 토큰 만료 · 터미널 Claude Code를 한 번 실행하면 재개");
             return (token.GetString(), null);
         }
-        catch (JsonException) { return (null, "로그인 정보 형식 오류"); }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return (null, "로그인 정보 형식 오류"); }
     }
 
     // {"seven_day":{"resets_at":"2026-10-17T10:59:59.5+00:00",…}} → when the weekly limit starts over, in Unix ms.
@@ -523,9 +591,9 @@ internal static class ClaudeTokenRenewal
             using var doc = JsonDocument.Parse(json);
             return doc.RootElement.ValueKind == JsonValueKind.Object
                 && doc.RootElement.TryGetProperty("claudeAiOauth", out var oauth) && oauth.ValueKind == JsonValueKind.Object
-                && oauth.TryGetProperty("expiresAt", out var expires) && expires.TryGetInt64(out var at) ? at : null;
+                && oauth.TryGetProperty("expiresAt", out var expires) && expires.ValueKind == JsonValueKind.Number && expires.TryGetInt64(out var at) ? at : null;
         }
-        catch (JsonException) { return null; }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
     }
 
     internal static long? ReadExpiry()
@@ -534,16 +602,54 @@ internal static class ClaudeTokenRenewal
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    // The newest Claude Code the desktop app ships: <data root>\claude-code\<version>\<build>\claude.exe
-    internal static string? FindCli()
+    // The newest Claude Code the desktop app ships (<data root>\claude-code\<version>\<build>\claude.exe),
+    // falling back to standalone CLI installs (~/.local/bin, %APPDATA%\npm) and PATH.
+    internal static string? FindCli(string? pathEnv = null, string? userProfile = null, string? appData = null, bool includeDesktop = true)
     {
-        try
+        if (includeDesktop)
         {
-            return ClaudeSessionIndex.DataRoots().Select(root => Path.Combine(root, "claude-code")).Where(Directory.Exists)
-                .SelectMany(root => Directory.EnumerateFiles(root, "claude.exe", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2 }))
-                .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+            try
+            {
+                var bundled = ClaudeSessionIndex.DataRoots().Select(root => Path.Combine(root, "claude-code")).Where(Directory.Exists)
+                    .SelectMany(root => Directory.EnumerateFiles(root, "claude.exe", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2 }))
+                    .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+                if (bundled is not null) return bundled;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+
+        userProfile ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        appData ??= Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        pathEnv ??= Environment.GetEnvironmentVariable("PATH");
+
+        static string? FirstExisting(string dir, params string[] names)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return null;
+            foreach (var name in names)
+            {
+                var candidate = Path.Combine(dir, name);
+                if (File.Exists(candidate)) return candidate;
+            }
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(userProfile)
+            && FirstExisting(Path.Combine(userProfile, ".local", "bin"), "claude.exe", "claude.cmd") is { } localBin)
+            return localBin;
+        if (!string.IsNullOrWhiteSpace(appData)
+            && FirstExisting(Path.Combine(appData, "npm"), "claude.cmd") is { } npmBin)
+            return npmBin;
+
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (var entry in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var dir = entry.Trim().Trim('"').Trim();
+                if (FirstExisting(dir, "claude.exe", "claude.cmd", "claude.bat") is { } onPath)
+                    return onPath;
+            }
+        }
+        return null;
     }
 
     // True while Claude Code holds a login on this PC: a refresh token is stored (11-05: it emptied both tokens when the
@@ -562,9 +668,9 @@ internal static class ClaudeTokenRenewal
                 || !oauth.TryGetProperty("refreshToken", out var token) || token.ValueKind != JsonValueKind.String
                 || string.IsNullOrWhiteSpace(token.GetString()))
                 return null;
-            return oauth.TryGetProperty("refreshTokenExpiresAt", out var ends) && ends.TryGetInt64(out var at) ? at : 0;
+            return oauth.TryGetProperty("refreshTokenExpiresAt", out var ends) && ends.ValueKind == JsonValueKind.Number && ends.TryGetInt64(out var at) ? at : 0;
         }
-        catch (JsonException) { return null; }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
     }
 
     internal static long? ReadLoginEnd()
@@ -665,29 +771,42 @@ internal sealed class WeeklyUsageMonitor : IDisposable
     private readonly Func<DateTimeOffset, TokenRenewal>? _renew;
     private readonly Func<long?>? _loginEnd;
     private readonly Func<DriveShare?>? _shareSource;
+    private readonly Func<DateTime?>? _credentialsWriteUtcSource;
+    private DateTime? _credentialsWriteUtc;
+    private bool _credentialsObserved;
     private DriveShare? _sharedTo;
     // What was written last (minutes, last minute, weight, readings, last reading), so an unchanged record is not written again.
-    private (int, long, long, int, long) _sharedKey;
+    private string? _sharedKey;
     // The other devices' readings from the last pass, so the logs are read back far enough for them.
     private IReadOnlyList<WeeklySample> _sharedReadings = [];
+    private bool _scanSucceeded;
+    private bool _historyReadOk;
+    private bool _seenHistoryFile;
+    private bool _explicitAccountReset;
+    private string? _storedAccountKey;
+    private int _accountSwitchVersion;
     private readonly Dictionary<string, long> _offsets = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, WeeklyActivity> _responses = new(StringComparer.Ordinal);
-    private readonly object _presenceLock = new();
+    private readonly object _loadGate = new();
+    private readonly object _saveGate = new();
+    private readonly object _sync = new();
     private readonly SortedSet<long> _presence = new();
     private readonly List<WeeklySample> _apiSamples = new();
     private IReadOnlyList<WeeklyWindow> _storedWeeks = [];
     private bool _loaded;
     private bool _dirty;
+    private int _dirtyVersion;
     private DateTimeOffset _saved;
     private DateTimeOffset _apiNext;
+    private int _apiResetVersion;
     private DateTimeOffset _renewNext;
-    private volatile string? _renewNote;
+    private string? _renewNote;
     private bool _wasActive;
     private long _latestResponseMs;
     private int _busy;
-    private volatile bool _apiEnabled = true;
-    private volatile bool _userSet;
-    private volatile string _apiStatus = "대기";
+    private bool _apiEnabled = true;
+    private bool _userSet;
+    private string _apiStatus = "대기";
     private volatile string? _line;
     // Last weekly reset time the usage API reported (Unix ms, 0 = never). Kept so the line survives an API outage.
     private long _resetMs;
@@ -698,16 +817,26 @@ internal sealed class WeeklyUsageMonitor : IDisposable
     public WeeklyUsageMonitor(Func<DriveShare?>? shareSource = null, AccountBook? accounts = null) : this(
         () => ClaudeSessionIndex.DataRoots().Select(root => Path.Combine(root, "plan-usage-history.json")),
         ClaudeSessionIndex.ProjectsRoot(), DefaultStorePath, ClaudeUsageApi.Fetch, ClaudeTokenRenewal.Renew, shareSource,
-        ClaudeTokenRenewal.ReadLoginEnd, accounts) { }
+        ClaudeTokenRenewal.ReadLoginEnd, accounts, ReadCredentialsWriteUtc) { }
 
     // accounts: which account the app was on when (AccountBook); the user's week leaves out what was spent on another,
     // and while another is in use the line is that account's. Null: one account, as before.
     internal WeeklyUsageMonitor(Func<IEnumerable<string>> historyFiles, string projects, string? store,
         Func<DateTimeOffset, UsageApiResult>? api = null, Func<DateTimeOffset, TokenRenewal>? renew = null, Func<DriveShare?>? share = null,
-        Func<long?>? loginEnd = null, AccountBook? accounts = null)
+        Func<long?>? loginEnd = null, AccountBook? accounts = null, Func<DateTime?>? credentialsWriteUtc = null)
     {
         _historyFiles = historyFiles; _projects = projects; _store = store; _api = api; _renew = renew; _shareSource = share; _loginEnd = loginEnd;
-        _accounts = accounts;
+        _accounts = accounts; _credentialsWriteUtcSource = credentialsWriteUtc;
+    }
+
+    private static DateTime? ReadCredentialsWriteUtc()
+    {
+        try
+        {
+            var path = ClaudeUsageApi.CredentialsPath;
+            return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private readonly AccountBook? _accounts;
@@ -729,18 +858,36 @@ internal sealed class WeeklyUsageMonitor : IDisposable
     // The running week of the account in use now (the user's own, or the other account's while that one is in), for the
     // dock pills; null while no fresh reading says how far it is.
     internal WeeklyWindow? Current { get; private set; }
-    internal IReadOnlyList<WeeklySample> ApiSamples => _apiSamples;
+    private void MarkDirtyLocked()
+    {
+        _dirty = true;
+        _dirtyVersion++;
+    }
+
+    internal IReadOnlyList<WeeklySample> ApiSamples { get { lock (_sync) return _apiSamples.ToArray(); } }
     // For bug reports: what the last pass wrote to the share and read from each other device there.
     internal string ShareNote { get; private set; } = "not read yet";
 
     // One-minute readings through the login token. Off: only the app's own 15-minute record is used.
-    public bool ApiEnabled => _apiEnabled;
-    public string ApiStatus => !_apiEnabled ? "꺼짐 · 앱의 15분 기록만 사용" : _renewNote is { } note ? _apiStatus + " · " + note : _apiStatus;
+    public bool ApiEnabled { get { lock (_sync) return _apiEnabled; } }
+    public string ApiStatus
+    {
+        get
+        {
+            lock (_sync)
+                return !_apiEnabled ? "꺼짐 · 앱의 15분 기록만 사용" : _renewNote is { } note ? _apiStatus + " · " + note : _apiStatus;
+        }
+    }
     public void SetApiEnabled(bool value)
     {
-        _apiEnabled = value; _userSet = true;
-        lock (_presenceLock) _dirty = true;
-        _apiNext = default;
+        lock (_sync)
+        {
+            _apiEnabled = value;
+            _userSet = true;
+            _apiNext = DateTimeOffset.MinValue;
+            _apiResetVersion++;
+            MarkDirtyLocked();
+        }
     }
 
     // Runs on its own so readings continue while the Claude window is behind other apps.
@@ -758,11 +905,51 @@ internal sealed class WeeklyUsageMonitor : IDisposable
     // The Claude window is in front on this PC right now (any tab): remembered to the minute.
     public void NotePresence(DateTimeOffset now)
     {
-        lock (_presenceLock)
+        lock (_sync)
         {
-            if (_presence.Add(now.ToUnixTimeMilliseconds() / Minute * Minute)) _dirty = true;
+            if (_presence.Add(now.ToUnixTimeMilliseconds() / Minute * Minute)) MarkDirtyLocked();
         }
     }
+
+    // Clears account-scoped readings and stored weeks on an account switch so account A's samples never leak into
+    // account B's calculation or Drive share.
+    public void ResetForAccountSwitch(string? accountKey, DateTimeOffset? now = null)
+    {
+        Load();
+        var resetAt = now ?? DateTimeOffset.UtcNow;
+        lock (_sync)
+        {
+            if (accountKey is not null && accountKey == _storedAccountKey) return;
+            ResetForAccountSwitchLocked(accountKey);
+        }
+        try { Save(resetAt, force: true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    private void ResetForAccountSwitchLocked(string? accountKey)
+    {
+        _apiSamples.Clear();
+        _storedWeeks = [];
+        _sharedReadings = [];
+        LastWindows = [];
+        Current = null;
+        _line = null;
+        _resetMs = 0;
+        _resetLine = null;
+        _staleLine = null;
+        _sharedKey = null;
+        _historyReadOk = false;
+        _seenHistoryFile = false;
+        _explicitAccountReset = true;
+        _storedAccountKey = accountKey;
+        _apiNext = DateTimeOffset.MinValue;
+        _apiResetVersion++;
+        Interlocked.Increment(ref _accountSwitchVersion);
+        MarkDirtyLocked();
+    }
+
+    private bool AccountUnchanged(int capturedAccountVersion) =>
+        Volatile.Read(ref _accountSwitchVersion) == capturedAccountVersion;
 
     public void Refresh()
     {
@@ -776,65 +963,127 @@ internal sealed class WeeklyUsageMonitor : IDisposable
 
     internal void Update(DateTimeOffset now)
     {
-        UpdateMine(now);
+        if (!UpdateMine(now)) return;
         ShowOther(now);
     }
 
     // The user's own week: only the minutes, responses and readings of their own account.
-    private void UpdateMine(DateTimeOffset now)
+    private bool UpdateMine(DateTimeOffset now)
     {
         Load();
-        long[] presence;
-        lock (_presenceLock)
+        if (_accounts?.MineOf(AccountBook.Claude)?.Key is { } mineKey)
         {
+            var switched = false;
+            lock (_sync)
+            {
+                if (_storedAccountKey is { } previous)
+                {
+                    if (previous != mineKey)
+                    {
+                        ResetForAccountSwitchLocked(mineKey);
+                        switched = true;
+                    }
+                }
+                else
+                {
+                    _storedAccountKey = mineKey;
+                    MarkDirtyLocked();
+                }
+            }
+            if (switched)
+            {
+                try { Save(now, force: true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        long[] presence;
+        WeeklySample[] apiBefore;
+        IReadOnlyList<WeeklySample> sharedReadingsBefore;
+        IReadOnlyList<WeeklyWindow> storedWeeksBefore;
+        int capturedAccountVersion;
+        lock (_sync)
+        {
+            capturedAccountVersion = Volatile.Read(ref _accountSwitchVersion);
             var oldest = (now - Kept).ToUnixTimeMilliseconds();
             _presence.RemoveWhere(t => t < oldest);
             _allPresence = _presence.ToArray();
+            if (_apiSamples.RemoveAll(s => s.AtMs < oldest) > 0) MarkDirtyLocked();
+            apiBefore = _apiSamples.ToArray();
+            sharedReadingsBefore = _sharedReadings;
+            storedWeeksBefore = _storedWeeks;
         }
         presence = _allPresence.Where(Mine).ToArray();
-        _apiSamples.RemoveAll(s => s.AtMs < (now - Kept).ToUnixTimeMilliseconds());
         // A week that ended over a week ago is already written down: its responses are no longer needed.
         var expired = (now - ResponsesKept).ToUnixTimeMilliseconds();
         foreach (var key in _responses.Where(pair => pair.Value.AtMs < expired).Select(pair => pair.Key).ToArray()) _responses.Remove(key);
-        var fileSamples = ReadSamples();
+        var fileSamples = ReadSamples(out var historyReadOk);
+        _historyReadOk = historyReadOk;
 
         // Logs are only needed from the oldest week that is still running or not yet written down.
-        var known = WeeklyUsageMath.Merge(WeeklyUsageMath.Merge(fileSamples, _apiSamples), _sharedReadings);
+        var known = WeeklyUsageMath.Merge(WeeklyUsageMath.Merge(fileSamples, apiBefore), sharedReadingsBefore);
         if (known.Count > 0)
         {
             var needed = WeeklyUsageMath.Windows(known, [])
-                .Where(w => w.EndMs is null || !_storedWeeks.Any(s => s.StartMs == w.StartMs)).Min(w => w.StartMs);
+                .Where(w => w.EndMs is null || !storedWeeksBefore.Any(s => s.StartMs == w.StartMs)).Min(w => w.StartMs);
             Scan(DateTimeOffset.FromUnixTimeMilliseconds(needed - WeeklyUsageMath.LagMs).UtcDateTime);
         }
         else Scan((now - ActiveWithin).UtcDateTime);
 
+        if (!AccountUnchanged(capturedAccountVersion)) return false;
+
         var codeOther = _accounts?.CodeOther();
-        AskApi(now, presence, codeOther is not null);
-        var ownSamples = WeeklyUsageMath.Merge(fileSamples, _apiSamples);
-        var shared = Share(now, presence, ownSamples);
-        _sharedReadings = shared.Readings;
+        AskApi(now, presence, codeOther is not null, capturedAccountVersion);
+        if (!AccountUnchanged(capturedAccountVersion)) return false;
+        WeeklySample[] apiAfter;
+        lock (_sync)
+        {
+            if (_accountSwitchVersion != capturedAccountVersion) return false;
+            apiAfter = _apiSamples.ToArray();
+        }
+        var ownSamples = WeeklyUsageMath.Merge(fileSamples, apiAfter);
+        var shared = Share(now, presence, ownSamples, capturedAccountVersion);
+        if (shared is null || !AccountUnchanged(capturedAccountVersion)) return false;
+        lock (_sync)
+        {
+            if (_accountSwitchVersion != capturedAccountVersion) return false;
+            _sharedReadings = shared.Readings;
+        }
         // The other devices' readings fill in what this one did not see: before it joined, or while it was off.
         var samples = WeeklyUsageMath.Merge(ownSamples, shared.Readings);
         if (samples.Count == 0 || now.ToUnixTimeMilliseconds() - samples[^1].AtMs > (long)Stale.TotalMilliseconds)
         {
-            LastWindows = []; Current = null; _line = null; _resetLine = null; _staleLine = null;
+            lock (_sync)
+            {
+                if (_accountSwitchVersion != capturedAccountVersion) return false;
+                LastWindows = []; Current = null; _line = null; _resetLine = null; _staleLine = null;
+            }
             DiagnosticLog.Change("claude-weekly-line", $"none · {samples.Count} readings, last {DriveShare.When(samples.LastOrDefault().AtMs)}");
-            Save(now, force: false);
-            return;
+            if (!AccountUnchanged(capturedAccountVersion)) return false;
+            Save(now, force: false, expectedAccountVersion: capturedAccountVersion);
+            return true;
         }
         var (seen, othersShare) = (shared.Seen, shared.Others);
         var mineResponses = MineResponses();
-        var computed = WeeklyUsageMath.Windows(samples, mineResponses, seen, people: shared.People);
+        var computed = WeeklyUsageMath.Windows(samples, mineResponses, seen, people: shared.People, ownWeights: shared.Weights);
         // A finished week is written once, while its logs still exist, and never recomputed afterwards.
-        var finished = computed.Where(w => w.EndMs is not null && !_storedWeeks.Any(s => s.StartMs == w.StartMs)).ToArray();
-        if (finished.Length > 0) _storedWeeks = _storedWeeks.Concat(finished).OrderBy(w => w.StartMs).ToArray();
-        Save(now, force: finished.Length > 0);
-        var windows = computed.Select(w => _storedWeeks.FirstOrDefault(s => s.StartMs == w.StartMs) ?? w).ToArray();
+        IReadOnlyList<WeeklyWindow> storedWeeks;
+        bool hasFinished;
+        lock (_sync)
+        {
+            if (_accountSwitchVersion != capturedAccountVersion) return false;
+            var finished = computed.Where(w => w.EndMs is not null && !_storedWeeks.Any(s => s.StartMs == w.StartMs)).ToArray();
+            hasFinished = finished.Length > 0;
+            if (hasFinished) _storedWeeks = _storedWeeks.Concat(finished).OrderBy(w => w.StartMs).ToArray();
+            storedWeeks = _storedWeeks;
+        }
+        if (!AccountUnchanged(capturedAccountVersion)) return false;
+        Save(now, force: hasFinished, expectedAccountVersion: capturedAccountVersion);
+        var windows = computed.Select(w => storedWeeks.FirstOrDefault(s => s.StartMs == w.StartMs) ?? w).ToArray();
         // With other devices sharing, the running week is worked out once more with each of them a side of its own
         // (after other people), a rise while two were busy shared by weight: this PC's part alone and each device's.
         var devices = shared.Devices;
         if (othersShare && WeeklyUsageMath.Windows(samples, mineResponses, presence.Concat(shared.SelfSeen), null,
-                [.. shared.People ?? [], .. devices.Select(device => device.Side)]) is [.., var alone])
+                [.. shared.People ?? [], .. devices.Select(device => device.Side)], ownWeights: shared.SelfWeights) is [.., var alone])
         {
             var running = windows[^1];
             var own = Math.Min(alone.ThisPc, running.ThisPc);
@@ -843,31 +1092,48 @@ internal sealed class WeeklyUsageMonitor : IDisposable
                 (device.Name, i < credits.Length ? (double)credits[i] : 0, device.Side.Seen.Any(at => at >= running.StartMs))).ToArray());
             windows[^1] = running with { ThisPcOnly = own, Devices = parts };
         }
-        LastWindows = windows;
-        Current = windows[^1];
-        _line = WeeklyUsageMath.Line(LastWindows[^1], othersShare ? _sharedTo?.SplitNames() : null, shared.PeopleNames);
-        _resetLine = _resetMs > 0 ? WeeklyUsageMath.ResetLine(_resetMs, now) : null;
+        bool apiEnabled;
+        string apiStatus;
+        long resetMs;
+        lock (_sync)
+        {
+            if (_accountSwitchVersion != capturedAccountVersion) return false;
+            apiEnabled = _apiEnabled; apiStatus = _apiStatus; resetMs = _resetMs;
+        }
+        var line = WeeklyUsageMath.Line(windows[^1], othersShare ? _sharedTo?.SplitNames() : null, shared.PeopleNames);
+        var resetLine = resetMs > 0 ? WeeklyUsageMath.ResetLine(resetMs, now) : null;
         // Asked and refused (no login, expired, network…) for a while, with no newer reading from the app or another device.
-        var failing = _api is not null && _apiEnabled && _apiStatus is not ("정상" or "대기");
-        _staleLine = failing && now.ToUnixTimeMilliseconds() - samples[^1].AtMs > (long)StaleAfter.TotalMilliseconds
-            ? WeeklyUsageMath.StaleLine(samples[^1].AtMs, _apiStatus) : null;
+        var failing = _api is not null && apiEnabled && apiStatus is not ("정상" or "대기");
+        var staleLine = failing && now.ToUnixTimeMilliseconds() - samples[^1].AtMs > (long)StaleAfter.TotalMilliseconds
+            ? WeeklyUsageMath.StaleLine(samples[^1].AtMs, apiStatus) : null;
         // Otherwise, in the login's last three days, the same place says when it runs out.
-        if (_staleLine is null && _api is not null && _apiEnabled && _loginEnd?.Invoke() is long loginEnd and > 0
+        if (staleLine is null && _api is not null && apiEnabled && _loginEnd?.Invoke() is long loginEnd and > 0
             && loginEnd - now.ToUnixTimeMilliseconds() <= (long)LoginWarning.TotalMilliseconds)
-            _staleLine = WeeklyUsageMath.LoginLine(loginEnd, now);
+            staleLine = WeeklyUsageMath.LoginLine(loginEnd, now);
         // Claude Code's login is someone else's: neither its failures nor its expiry are the user's.
-        if (codeOther is not null) _staleLine = WeeklyUsageMath.CodeOtherLine(codeOther.Name);
-        DiagnosticLog.Change("claude-weekly-line", $"{_line ?? "none"} · week from {DriveShare.When(windows[^1].StartMs)}"
-            + (_staleLine is { } stale ? " · " + stale : ""));
+        if (codeOther is not null) staleLine = WeeklyUsageMath.CodeOtherLine(codeOther.Name);
+        lock (_sync)
+        {
+            if (_accountSwitchVersion != capturedAccountVersion) return false;
+            LastWindows = windows;
+            Current = windows[^1];
+            _line = line;
+            _resetLine = resetLine;
+            _staleLine = staleLine;
+        }
+        DiagnosticLog.Change("claude-weekly-line", $"{line} · week from {DriveShare.When(windows[^1].StartMs)}"
+            + (staleLine is { } stale ? " · " + stale : ""));
+        return true;
     }
 
     // What the share gave: the moments any of my devices was busy (this PC's presence included), whether another of
     // them was read, their weights, every device's readings of the account's percent, and other people by name.
-    // Devices: each of the user's other devices as a side of its own, by shown name, the last busy first; SelfSeen:
-    // busy moments of a device merged into this one.
+    // Devices: each of the user's other devices as a side of its own, by shown name, the last busy first; SelfSeen /
+    // SelfWeights: busy moments and weighted use of a device merged into this one.
     private sealed record SharedUse(IEnumerable<long> Seen, bool Others, List<(long AtMs, double Weight)> Weights,
         List<WeeklySample> Readings, IReadOnlyList<string>? PeopleNames, IReadOnlyList<WeeklyParty>? People,
-        IReadOnlyList<(string Name, WeeklyParty Side)> Devices, IReadOnlyList<long> SelfSeen);
+        IReadOnlyList<(string Name, WeeklyParty Side)> Devices, IReadOnlyList<long> SelfSeen,
+        IReadOnlyList<(long AtMs, double Weight)> SelfWeights);
 
     // Writes the minutes this PC was using Claude (a logged response or the window in front) for the user's other
     // devices, and adds theirs: a rise while any of them was busy is then "me". Without a share: this PC only.
@@ -877,12 +1143,20 @@ internal sealed class WeeklyUsageMonitor : IDisposable
     // Readings: this PC's readings of the account's weekly percent go along, so a device that joins mid-week (or was
     // off) knows how the percent rose before it was there, instead of leaving all of that to "다른 곳".
     // Other people's devices are read the same way but kept apart, one side per person.
-    private SharedUse Share(DateTimeOffset now, long[] presence, IReadOnlyList<WeeklySample> readings)
+    private SharedUse? Share(DateTimeOffset now, long[] presence, IReadOnlyList<WeeklySample> readings, int capturedAccountVersion)
     {
         var share = _shareSource?.Invoke();
-        if (share != _sharedTo) { _sharedTo = share; _sharedKey = default; }
+        string? sharedKey;
+        bool explicitReset;
+        lock (_sync)
+        {
+            if (_accountSwitchVersion != capturedAccountVersion) return null;
+            if (share != _sharedTo) { _sharedTo = share; _sharedKey = null; }
+            sharedKey = _sharedKey;
+            explicitReset = _explicitAccountReset;
+        }
         var weights = new List<(long AtMs, double Weight)>();
-        if (share is null) { ShareNote = "no share"; return new(presence, false, weights, [], null, null, [], []); }
+        if (share is null) { ShareNote = "no share"; return new(presence, false, weights, [], null, null, [], [], []); }
         var oldest = (now - Kept).ToUnixTimeMilliseconds();
         var nowMs = now.ToUnixTimeMilliseconds();
         // Only the user's own account goes to the share: another account's use on this PC stays here.
@@ -892,19 +1166,41 @@ internal sealed class WeeklyUsageMonitor : IDisposable
             .Select(g => new[] { g.Key, (long)Math.Round(g.Sum(r => r.Weight)) }).Where(row => row[1] > 0).ToArray();
         var ownReadings = new List<WeeklySample>();
         foreach (var reading in readings.Where(r => r.AtMs >= oldest)) WeeklyUsageMath.AddCompressed(ownReadings, reading);
-        var key = (own.Length, own.LastOrDefault(), ownWeights.Sum(row => row[1]), ownReadings.Count, ownReadings.LastOrDefault().AtMs);
-        if ((own.Length > 0 || ownReadings.Count > 0) && key != _sharedKey)
+        var key = $"{own.Length}|{own.LastOrDefault()}|{ownWeights.Sum(row => row[1])}|{ownReadings.Count}|{ownReadings.LastOrDefault().AtMs}";
+        var hasOwn = own.Length > 0 || ownReadings.Count > 0;
+        var allowClear = explicitReset || (_scanSucceeded && _historyReadOk && !string.IsNullOrEmpty(sharedKey));
+        var shouldClear = !hasOwn && allowClear && key != sharedKey && (share.HasOwnFile("claude") || !string.IsNullOrEmpty(sharedKey));
+        if ((hasOwn && (key != sharedKey || explicitReset)) || shouldClear)
         {
-            share.Write("claude", new { device = share.Device, name = share.Name, minutes = Runs(own), weights = ownWeights,
-                readings = ownReadings.Select(r => new[] { r.AtMs, r.Percent }) });
-            _sharedKey = key;
+            if (!AccountUnchanged(capturedAccountVersion)) return null;
+            if (share.Write("claude", new { device = share.Device, name = share.Name, minutes = Runs(own), weights = ownWeights,
+                readings = ownReadings.Select(r => new[] { r.AtMs, r.Percent }) }))
+            {
+                lock (_sync)
+                {
+                    if (_accountSwitchVersion == capturedAccountVersion)
+                    {
+                        _sharedKey = key;
+                        _explicitAccountReset = false;
+                    }
+                }
+            }
         }
+        else if (!hasOwn && explicitReset && !share.HasOwnFile("claude") && string.IsNullOrEmpty(sharedKey))
+        {
+            lock (_sync)
+            {
+                if (_accountSwitchVersion == capturedAccountVersion) _explicitAccountReset = false;
+            }
+        }
+        if (!AccountUnchanged(capturedAccountVersion)) return null;
         var seen = new List<long>(presence);
         var others = false;
         var shared = new List<WeeklySample>();
         var people = new SortedDictionary<string, (List<long> Seen, List<(long AtMs, double Weight)> Weights)>(StringComparer.OrdinalIgnoreCase);
         var devices = new Dictionary<string, (List<long> Seen, List<(long AtMs, double Weight)> Weights)>(StringComparer.OrdinalIgnoreCase);
         var selfSeen = new List<long>();
+        var selfWeights = new List<(long AtMs, double Weight)>();
         var note = new System.Text.StringBuilder($"wrote minutes {own.Length} · readings {ownReadings.Count} (last {DriveShare.When(ownReadings.LastOrDefault().AtMs)})");
         foreach (var file in share.ReadShared("claude", now))
         {
@@ -922,7 +1218,7 @@ internal sealed class WeeklyUsageMonitor : IDisposable
                     if (!devices.TryGetValue(device, out var mine)) devices[device] = mine = ([], []);
                     (apart, apartSpent) = mine;
                 }
-                else if (file.Person is null) apart = selfSeen;
+                else if (file.Person is null) (apart, apartSpent) = (selfSeen, selfWeights);
                 var (minutes, weighed, read, lastRead) = (0L, 0, 0, 0L);
                 foreach (var run in DriveShare.Rows(file.Document, "minutes"))
                     if (run.Length == 2 && run[1] >= run[0] && run[1] - run[0] < 20_000 && run[1] * Minute >= oldest)
@@ -944,7 +1240,7 @@ internal sealed class WeeklyUsageMonitor : IDisposable
             people.Count == 0 ? null : people.Keys.ToArray(),
             people.Count == 0 ? null : people.Values.Select(side => new WeeklyParty(side.Seen, side.Weights)).ToArray(),
             devices.OrderByDescending(pair => pair.Value.Seen.DefaultIfEmpty().Max())
-                .Select(pair => (pair.Key, new WeeklyParty(pair.Value.Seen, pair.Value.Weights))).ToArray(), selfSeen);
+                .Select(pair => (pair.Key, new WeeklyParty(pair.Value.Seen, pair.Value.Weights))).ToArray(), selfSeen, selfWeights);
     }
 
     // Sorted minutes → [first, last] runs.
@@ -962,22 +1258,29 @@ internal sealed class WeeklyUsageMonitor : IDisposable
     internal const string CodeOtherStatus = "Claude Code가 다른 계정 · 앱의 15분 기록만 사용";
     private bool _codeWasOther;
 
-    private void AskApi(DateTimeOffset now, long[] presence, bool codeOther = false)
+    private void AskApi(DateTimeOffset now, long[] presence, bool codeOther, int capturedAccountVersion)
     {
-        if (_api is null || !_apiEnabled) return;
+        if (_api is null) return;
+        lock (_sync)
+        {
+            if (!_apiEnabled || _accountSwitchVersion != capturedAccountVersion) return;
+        }
         // The API answers for Claude Code's sign-in: while that is another person's, its percent and reset time are
         // theirs, so it is not asked (nor its token renewed); back on the user's, it is asked at once.
         if (codeOther)
         {
             _codeWasOther = true;
-            _apiStatus = CodeOtherStatus;
+            lock (_sync) _apiStatus = CodeOtherStatus;
             return;
         }
         if (_codeWasOther)
         {
             _codeWasOther = false;
-            _apiStatus = "대기";
-            _apiNext = default;
+            lock (_sync)
+            {
+                _apiStatus = "대기";
+                _apiNext = DateTimeOffset.MinValue;
+            }
         }
         // Let Claude Code renew a token that is about to run out, before asking with it.
         if (_renew is not null && now >= _renewNext)
@@ -985,11 +1288,23 @@ internal sealed class WeeklyUsageMonitor : IDisposable
             var renewal = _renew(now);
             if (renewal.Attempted)
             {
-                _renewNote = renewal.Note;
                 _renewNext = now + RenewRetry;
-                if (renewal.Renewed) _apiNext = default;
-                lock (_presenceLock) _dirty = true;
+                lock (_sync)
+                {
+                    _renewNote = renewal.Note;
+                    if (renewal.Renewed) _apiNext = DateTimeOffset.MinValue;
+                    MarkDirtyLocked();
+                }
             }
+        }
+        // An external terminal login/refresh updates .credentials.json: lift any 15-minute backoff immediately.
+        if (_credentialsWriteUtcSource is not null)
+        {
+            var written = _credentialsWriteUtcSource();
+            if (_credentialsObserved && written != _credentialsWriteUtc && written is not null)
+                lock (_sync) _apiNext = DateTimeOffset.MinValue;
+            _credentialsWriteUtc = written;
+            _credentialsObserved = true;
         }
         var nowMs = now.ToUnixTimeMilliseconds();
         var since = nowMs - (long)ActiveWithin.TotalMilliseconds;
@@ -997,21 +1312,38 @@ internal sealed class WeeklyUsageMonitor : IDisposable
         // Coming back from a pause: read at once, so what was spent elsewhere meanwhile is not mixed with this PC's.
         var resumed = active && !_wasActive;
         _wasActive = active;
-        if (now < _apiNext && !(resumed && _apiStatus == "정상")) return;
+        int capturedResetVersion;
+        lock (_sync)
+        {
+            if (!_apiEnabled || _accountSwitchVersion != capturedAccountVersion) return;
+            if (now < _apiNext && !(resumed && _apiStatus == "정상")) return;
+            capturedResetVersion = _apiResetVersion;
+        }
         var result = _api(now);
-        _apiStatus = result.Status;
-        if (result.ResetMs is long reset && reset != _resetMs)
+        lock (_sync)
         {
-            _resetMs = reset;
-            lock (_presenceLock) _dirty = true;
+            if (_accountSwitchVersion != capturedAccountVersion) return;
+            _apiStatus = result.Status;
+            if (result.Status == "정상" && _renewNote is { } prevNote && prevNote.Contains("실패", StringComparison.Ordinal))
+            {
+                _renewNote = null;
+                MarkDirtyLocked();
+            }
+            if (result.ResetMs is long reset && reset != _resetMs)
+            {
+                _resetMs = reset;
+                MarkDirtyLocked();
+            }
+            if (result.WeeklyPercent is int percent)
+            {
+                WeeklyUsageMath.AddCompressed(_apiSamples, new WeeklySample(nowMs, percent));
+                MarkDirtyLocked();
+                if (_apiResetVersion == capturedResetVersion)
+                    _apiNext = now + (active ? ApiActiveInterval : ApiIdleInterval);
+            }
+            else if (_apiResetVersion == capturedResetVersion)
+                _apiNext = now + (result.RetryLater ? ApiBackoff : ApiActiveInterval);
         }
-        if (result.WeeklyPercent is int percent)
-        {
-            WeeklyUsageMath.AddCompressed(_apiSamples, new WeeklySample(nowMs, percent));
-            lock (_presenceLock) _dirty = true;
-            _apiNext = now + (active ? ApiActiveInterval : ApiIdleInterval);
-        }
-        else _apiNext = now + (result.RetryLater ? ApiBackoff : ApiActiveInterval);
     }
 
     private WeeklyActivity[] MineResponses() => _responses.Values.Where(r => Mine(r.AtMs)).ToArray();
@@ -1019,13 +1351,36 @@ internal sealed class WeeklyUsageMonitor : IDisposable
     // The app's usage record, the user's own organization's readings: with accounts known, those of the user's
     // account's organization (learnt from Claude Code's sign-in, or from the record while the user's account is in
     // use); else, as before, the latest organization's.
-    private IReadOnlyList<WeeklySample> ReadSamples()
+    private IReadOnlyList<WeeklySample> ReadSamples(out bool readOk)
     {
-        var file = _historyFiles().Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
-        if (file is null) { _history = []; return []; }
-        using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        using (var reader = new StreamReader(stream, Encoding.UTF8))
-            _history = WeeklyUsageMath.ParseHistoryByOrg(reader.ReadToEnd());
+        readOk = false;
+        try
+        {
+            var file = _historyFiles().Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+            if (file is null)
+            {
+                _history = [];
+                readOk = !_seenHistoryFile;
+                return [];
+            }
+            string json;
+            using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+                json = reader.ReadToEnd();
+            if (!WeeklyUsageMath.TryParseHistoryByOrg(json, out var parsed))
+            {
+                _history = [];
+                return [];
+            }
+            _history = parsed;
+            _seenHistoryFile = true;
+            readOk = true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            _history = [];
+            return [];
+        }
         if (_history.Count == 0) return [];
         var mine = _accounts?.MineOf(AccountBook.Claude);
         if (mine is { Org: null } && _history[^1].Org is { } seen && _accounts!.MineNow(AccountBook.Claude)
@@ -1067,18 +1422,24 @@ internal sealed class WeeklyUsageMonitor : IDisposable
 
     private void Scan(DateTime modifiedSinceUtc)
     {
+        _scanSucceeded = false;
         if (!Directory.Exists(_projects)) return;
         var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in Directory.EnumerateFiles(_projects, "*.jsonl", SearchOption.AllDirectories))
+        try
         {
-            present.Add(file);
-            try
+            foreach (var file in Directory.EnumerateFiles(_projects, "*.jsonl", SearchOption.AllDirectories))
             {
-                if (File.GetLastWriteTimeUtc(file) < modifiedSinceUtc) continue;
-                ScanFile(file);
+                present.Add(file);
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < modifiedSinceUtc) continue;
+                    ScanFile(file);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            _scanSucceeded = true;
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
         // Claude deletes old session logs; their read positions go with them.
         foreach (var path in _offsets.Keys.Where(path => !present.Contains(path)).ToArray()) _offsets.Remove(path);
     }
@@ -1122,60 +1483,94 @@ internal sealed class WeeklyUsageMonitor : IDisposable
 
     private sealed record StoredWeek(string Start, string End, int AccountPercent, int ThisPcPercent, long Tokens);
     // Presence: minutes since the Unix epoch, as [first, last] runs. ApiSamples: [ms, weekly percent].
-    private sealed record StoreFile(int Version, StoredWeek[] Weeks, long[][]? Presence, long[][]? ApiSamples, bool? UsageApi, string? RenewNote = null, long? WeeklyReset = null);
+    private sealed record StoreFile(int Version, StoredWeek[] Weeks, long[][]? Presence, long[][]? ApiSamples, bool? UsageApi, string? RenewNote = null, long? WeeklyReset = null, string? AccountKey = null);
     private static readonly JsonSerializerOptions StoreJson = new() { WriteIndented = false, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     private void Load()
     {
-        if (_loaded) return;
-        _loaded = true;
-        try
+        lock (_loadGate)
         {
-            if (_store is null || !File.Exists(_store)) return;
-            var file = JsonSerializer.Deserialize<StoreFile>(File.ReadAllText(_store), StoreJson);
-            if (file is null) return;
-            _storedWeeks = (file.Weeks ?? []).Select(w => new WeeklyWindow(
-                DateTimeOffset.Parse(w.Start, CultureInfo.InvariantCulture).ToUnixTimeMilliseconds(),
-                DateTimeOffset.Parse(w.End, CultureInfo.InvariantCulture).ToUnixTimeMilliseconds(),
-                w.AccountPercent, w.ThisPcPercent, w.Tokens)).ToArray();
-            lock (_presenceLock)
+            if (_loaded) return;
+            _loaded = true;
+            try
             {
-                foreach (var run in file.Presence ?? [])
-                    if (run.Length == 2 && run[1] >= run[0] && run[1] - run[0] < 20_000)
-                        for (var m = run[0]; m <= run[1]; m++) _presence.Add(m * Minute);
+                if (_store is null || !File.Exists(_store)) return;
+                var file = JsonSerializer.Deserialize<StoreFile>(File.ReadAllText(_store), StoreJson);
+                if (file is null) return;
+                var loadedWeeks = (file.Weeks ?? []).Select(w => new WeeklyWindow(
+                    DateTimeOffset.Parse(w.Start, CultureInfo.InvariantCulture).ToUnixTimeMilliseconds(),
+                    DateTimeOffset.Parse(w.End, CultureInfo.InvariantCulture).ToUnixTimeMilliseconds(),
+                    w.AccountPercent, w.ThisPcPercent, w.Tokens)).ToArray();
+                var loadedSamples = (file.ApiSamples ?? []).Where(s => s.Length == 2)
+                    .Select(s => new WeeklySample(s[0], (int)s[1])).OrderBy(s => s.AtMs).ToArray();
+                lock (_sync)
+                {
+                    _storedWeeks = loadedWeeks;
+                    foreach (var run in file.Presence ?? [])
+                        if (run.Length == 2 && run[1] >= run[0] && run[1] - run[0] < 20_000)
+                            for (var m = run[0]; m <= run[1]; m++) _presence.Add(m * Minute);
+                    _apiSamples.InsertRange(0, loadedSamples);
+                    // A switch flipped before the first load wins over the stored one.
+                    if (file.UsageApi is bool enabled && !_userSet) _apiEnabled = enabled;
+                    _renewNote ??= file.RenewNote;
+                    if (_resetMs == 0 && file.WeeklyReset is long storedReset) _resetMs = storedReset;
+                    if (_storedAccountKey is null && !string.IsNullOrWhiteSpace(file.AccountKey)) _storedAccountKey = file.AccountKey;
+                }
             }
-            _apiSamples.InsertRange(0, (file.ApiSamples ?? []).Where(s => s.Length == 2)
-                .Select(s => new WeeklySample(s[0], (int)s[1])).OrderBy(s => s.AtMs));
-            // A switch flipped before the first load wins over the stored one.
-            if (file.UsageApi is bool enabled && !_userSet) _apiEnabled = enabled;
-            _renewNote ??= file.RenewNote;
-            if (_resetMs == 0 && file.WeeklyReset is long storedReset) _resetMs = storedReset;
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or FormatException) { }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or FormatException) { }
     }
 
-    private void Save(DateTimeOffset now, bool force)
+    private void Save(DateTimeOffset now, bool force, int? expectedAccountVersion = null)
     {
         if (_store is null) return;
-        long[] presence;
-        lock (_presenceLock)
+        lock (_saveGate)
         {
-            if (!force && !(_dirty && now - _saved >= SaveInterval)) return;
-            presence = _presence.ToArray();
+            long[] presence;
+            long[][] apiSamples;
+            bool apiEnabled;
+            string? renewNote;
+            long resetMs;
+            string? storedAccountKey;
+            IReadOnlyList<WeeklyWindow> storedWeeks;
+            int capturedVersion;
+            lock (_sync)
+            {
+                if (expectedAccountVersion is int expected && _accountSwitchVersion != expected) return;
+                if (!force && !(_dirty && now - _saved >= SaveInterval)) return;
+                capturedVersion = _dirtyVersion;
+                presence = _presence.ToArray();
+                apiSamples = _apiSamples.Select(s => new long[] { s.AtMs, s.Percent }).ToArray();
+                apiEnabled = _apiEnabled;
+                renewNote = _renewNote;
+                resetMs = _resetMs;
+                storedAccountKey = _storedAccountKey;
+                storedWeeks = _storedWeeks;
+            }
+            string Iso(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).ToString("O", CultureInfo.InvariantCulture);
+            var runs = new List<long[]>();
+            foreach (var minute in presence.Select(ms => ms / Minute))
+            {
+                if (runs.Count > 0 && runs[^1][1] + 1 == minute) runs[^1][1] = minute;
+                else runs.Add([minute, minute]);
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(_store)!);
+            var temp = _store + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(new StoreFile(3,
+                storedWeeks.Select(w => new StoredWeek(Iso(w.StartMs), Iso(w.EndMs!.Value), w.Account, w.ThisPc, w.Tokens)).ToArray(),
+                runs.ToArray(), apiSamples, apiEnabled, renewNote, resetMs > 0 ? resetMs : null, storedAccountKey), StoreJson));
+            if (expectedAccountVersion is int expectedBeforeMove && !AccountUnchanged(expectedBeforeMove))
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                return;
+            }
+            File.Move(temp, _store, overwrite: true);
+            lock (_sync)
+            {
+                if (_dirtyVersion == capturedVersion) _dirty = false;
+                _saved = now;
+            }
         }
-        string Iso(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms).ToString("O", CultureInfo.InvariantCulture);
-        var runs = new List<long[]>();
-        foreach (var minute in presence.Select(ms => ms / Minute))
-        {
-            if (runs.Count > 0 && runs[^1][1] + 1 == minute) runs[^1][1] = minute;
-            else runs.Add([minute, minute]);
-        }
-        Directory.CreateDirectory(Path.GetDirectoryName(_store)!);
-        var temp = _store + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(new StoreFile(3,
-            _storedWeeks.Select(w => new StoredWeek(Iso(w.StartMs), Iso(w.EndMs!.Value), w.Account, w.ThisPc, w.Tokens)).ToArray(),
-            runs.ToArray(), _apiSamples.Select(s => new long[] { s.AtMs, s.Percent }).ToArray(), _apiEnabled, _renewNote, _resetMs > 0 ? _resetMs : null), StoreJson));
-        File.Move(temp, _store, overwrite: true);
-        lock (_presenceLock) { _dirty = false; _saved = now; }
     }
 }

@@ -14,7 +14,13 @@ namespace TokenOverlay;
 // 아주 얇은 바 하나를 겹쳐서 초기화시간대비 현재 얼만큼쓰고있는지"). Fill colour follows the share used. Each service starts
 // with its own logo ("각 사 로고로"); Tag tells
 // Antigravity's two windows apart. Name is drawn instead of the logo while the app's executable cannot be found.
-internal sealed record LimitPill(HostApp App, string Name, string? Tag, double? Used, double? Elapsed);
+internal enum PillService { Antigravity, Codex, Claude, OpenCode, SilkCompute }
+
+internal sealed record LimitPill(PillService Service, string Name, string? Tag, double? Used, double? Elapsed, string? Text = null)
+{
+    public string DisplayText => Text ?? DockPillsMath.Value(Used);
+    public bool IsUnknown => (Text is null && Used is null) || Text == "—";
+}
 
 internal static class DockPillsMath
 {
@@ -40,7 +46,7 @@ internal static class DockPillsMath
         : (1 - Math.Clamp(window.Left, 0, 1), Gone(window.ResetsAt, length, now));
 
     public static LimitPill[] Build((LimitWindow? FiveHours, LimitWindow? Week)? antigravity, CodexWeek? codex, WeeklyWindow? claude,
-        OpenCodeGoMonitor.Window? openCode, DateTimeOffset now)
+        OpenCodeGoMonitor.Window? openCode, DateTimeOffset now, double? silkBalance = null, bool silkConfigured = false)
     {
         static double Share(int percent) => Math.Clamp(percent, 0, 100) / 100.0;
         var nowMs = now.ToUnixTimeMilliseconds();
@@ -58,29 +64,34 @@ internal static class DockPillsMath
         (double? Used, double? Elapsed) openCodePill = openCode is null ? (null, null)
             : openCode.ResetsAt is { } reset && reset <= now ? (0, null)
             : (Share(openCode.Percent), openCode.ResetsAt is { } end ? Gone(end, end - end.AddMonths(-1), now) : null);
-        return
-        [
+        var pills = new List<LimitPill>(6)
+        {
             // No time bar on the five-hour window (user, 2026-12-04: "5시간한도에는 바 없는게맞을듯").
-            new(HostApp.Antigravity, "AG", "5h", five.Used, null),
-            new(HostApp.Antigravity, "AG", "주", week.Used, week.Elapsed),
-            new(HostApp.Codex, "Codex", null, codexPill.Used, codexPill.Elapsed),
-            new(HostApp.Claude, "Claude", null, claudePill.Used, claudePill.Elapsed),
-            new(HostApp.OpenCode, "OpenCode", null, openCodePill.Used, openCodePill.Elapsed),
-        ];
+            new(PillService.Antigravity, "AG", "5h", five.Used, null),
+            new(PillService.Antigravity, "AG", "주", week.Used, week.Elapsed),
+            new(PillService.Codex, "Codex", null, codexPill.Used, codexPill.Elapsed),
+            new(PillService.Claude, "Claude", null, claudePill.Used, claudePill.Elapsed),
+            new(PillService.OpenCode, "OpenCode", null, openCodePill.Used, openCodePill.Elapsed),
+        };
+        var hasSilkBalance = silkBalance is { } balance && double.IsFinite(balance);
+        if (silkConfigured || hasSilkBalance)
+            pills.Add(new(PillService.SilkCompute, "Silk", null, null, null,
+                hasSilkBalance ? SilkComputeMonitor.FormatBalance(silkBalance) : null));
+        return pills.ToArray();
     }
 
     // The pills of the services switched on, in their order (user, 2026-12-05: "프로바이더별로 켰다 껐다 바로바로").
-    internal static LimitPill[] Shown(IEnumerable<LimitPill> pills, Func<HostApp, bool> shown) => pills.Where(p => shown(p.App)).ToArray();
+    internal static LimitPill[] Shown(IEnumerable<LimitPill> pills, Func<PillService, bool> shown) => pills.Where(p => shown(p.Service)).ToArray();
 
     // What changes the picture: the numbers, colours, the time bar (to the percent) and which pills have their logo.
-    internal static string Key(IEnumerable<LimitPill> pills, Func<HostApp, bool> hasLogo) =>
-        string.Join("|", pills.Select(p => $"{p.App}{p.Tag}{Value(p.Used)}{(p.Used is { } u ? Level(u) : null)}"
-            + $"{(p.Elapsed is { } e ? Math.Round(e * 100) : -1)}{hasLogo(p.App)}"));
+    internal static string Key(IEnumerable<LimitPill> pills, Func<PillService, bool> hasLogo) =>
+        string.Join("|", pills.Select(p => $"{p.Service}{p.Tag}{p.DisplayText}{(p.Used is { } u ? Level(u) : null)}"
+            + $"{(p.Elapsed is { } e ? Math.Round(e * 100) : -1)}{hasLogo(p.Service)}"));
 
     internal static int LogoSize(uint dpi) => (int)Math.Round(22.0 * (dpi == 0 ? 96 : dpi) / 96.0);
 
     // The strip as one transparent picture at the dock's dpi, with one logo or name per service.
-    public static Bitmap Render(IReadOnlyList<LimitPill> pills, uint dpi, OverlayThemePalette palette, Func<HostApp, int, Bitmap?> logo)
+    public static Bitmap Render(IReadOnlyList<LimitPill> pills, uint dpi, OverlayThemePalette palette, Func<PillService, int, Bitmap?> logo)
     {
         float Px(double dip) => (float)(dip * (dpi == 0 ? 96 : dpi) / 96.0);
         var pillH = Px(22.5);
@@ -101,7 +112,7 @@ internal static class DockPillsMath
         using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
         format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap;
 
-        bool Joined(int i) => i > 0 && pills[i].App == pills[i - 1].App;
+        bool Joined(int i) => i > 0 && pills[i].Service == pills[i - 1].Service;
         float GapBefore(int i) => i == 0 ? 0 : Joined(i) ? innerGap : serviceGap;
 
         var pillW = Px(64);
@@ -115,12 +126,12 @@ internal static class DockPillsMath
             {
                 var pill = pills[i];
                 var joined = Joined(i);
-                var mark = joined ? null : logo(pill.App, logoSize);
+                var mark = joined ? null : logo(pill.Service, logoSize);
                 var nameSize = !joined && mark is null ? Measure(pill.Name, tagAscii) : SizeF.Empty;
                 var lead = joined ? 0 : (mark is null ? nameSize.Width : logoSize) + logoGap;
                 var tagFont = pill.Tag?.Any(c => c is >= '\uAC00' and <= '\uD7A3') == true ? tagKo : tagAscii;
                 var tagSize = pill.Tag is { } tag ? Measure(tag, tagFont) : SizeF.Empty;
-                var value = Value(pill.Used);
+                var value = pill.DisplayText;
                 var valueSize = Measure(value, valueFont);
                 pillW = Math.Max(pillW, tagSize.Width + valueSize.Width + 2 * padX);
                 parts[i] = (mark, nameSize, lead, tagFont, tagSize, value, valueSize);
@@ -185,7 +196,7 @@ internal static class DockPillsMath
             }
             var valueX = pill.Tag is null ? box.Left + (box.Width - part.ValueSize.Width) / 2f : box.Right - padX - part.ValueSize.Width;
             var valueY = box.Top + (box.Height - part.ValueSize.Height) / 2f;
-            graphics.DrawString(part.Value, valueFont, pill.Used is null ? unknownBrush : valueBrush, valueX, valueY, format);
+            graphics.DrawString(part.Value, valueFont, pill.IsUnknown ? unknownBrush : valueBrush, valueX, valueY, format);
 
             if (pill.Elapsed is { } gone)
             {
@@ -422,21 +433,21 @@ internal sealed class DockPillsForm : Form
 // repository in the registry. A miss is tried again a minute later (an app installed meanwhile). UI thread only.
 internal static class DockLogos
 {
-    private static readonly Dictionary<(HostApp App, int Size), Bitmap?> Icons = new();
-    private static readonly Dictionary<HostApp, DateTime> Missed = new();
+    private static readonly Dictionary<(PillService Service, int Size), Bitmap?> Icons = new();
+    private static readonly Dictionary<PillService, DateTime> Missed = new();
 
-    private static readonly Dictionary<(HostApp App, int Size, bool Dark), Bitmap?> Inked = new();
+    private static readonly Dictionary<(PillService Service, int Size, bool Dark), Bitmap?> Inked = new();
 
     // The logo for the theme: OpenAI's mark comes in black and white only (its brand guide, "Logo Color": White, Black),
     // and the app's own icon is a dark grey knot with a faint white rim that vanished on the dark dock (user, 2026-12-05:
     // "GPT로고 블랙테마에서 안보이는데 … 시인성 좋게"). So Codex's mark is drawn white on dark and black on light; the
     // others keep their own colours.
-    public static Bitmap? Get(HostApp app, int size, bool dark)
+    public static Bitmap? Get(PillService service, int size, bool dark)
     {
-        if (app != HostApp.Codex) return Get(app, size);
-        if (Inked.TryGetValue((app, size, dark), out var known) && known is not null) return known;
-        if (Get(app, size) is not { } icon) return null;
-        return Inked[(app, size, dark)] = Monochrome(icon, dark ? Color.White : Color.Black);
+        if (service != PillService.Codex) return Get(service, size);
+        if (Inked.TryGetValue((service, size, dark), out var known) && known is not null) return known;
+        if (Get(service, size) is not { } icon) return null;
+        return Inked[(service, size, dark)] = Monochrome(icon, dark ? Color.White : Color.Black);
     }
 
     // A one-colour mark from an icon: its dark strokes in the ink, keeping their edges' alpha; light parts (a rim, a
@@ -456,12 +467,13 @@ internal static class DockLogos
         return result;
     }
 
-    public static Bitmap? Get(HostApp app, int size)
+    public static Bitmap? Get(PillService service, int size)
     {
-        if (Icons.TryGetValue((app, size), out var known) && known is not null) return known;
-        if (Missed.TryGetValue(app, out var at) && DateTime.UtcNow - at < TimeSpan.FromMinutes(1)) return null;
+        if (Icons.TryGetValue((service, size), out var known) && known is not null) return known;
+        if (service == PillService.SilkCompute) return Icons[(service, size)] = RenderSilkComputeLogo(size);
+        if (Missed.TryGetValue(service, out var at) && DateTime.UtcNow - at < TimeSpan.FromMinutes(1)) return null;
         Bitmap? bitmap = null;
-        if (Find(app) is { } path)
+        if (Find(service) is { } path)
             try
             {
                 using var icon = Icon.ExtractIcon(path, 0, Math.Clamp(size, 16, 256));
@@ -470,19 +482,113 @@ internal static class DockLogos
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.ComponentModel.Win32Exception)
             {
             }
-        if (bitmap is null) Missed[app] = DateTime.UtcNow; else Missed.Remove(app);
-        return Icons[(app, size)] = bitmap;
+        if (bitmap is null) Missed[service] = DateTime.UtcNow; else Missed.Remove(service);
+        return Icons[(service, size)] = bitmap;
     }
 
-    internal static string? Find(HostApp app)
+    // Official Silk Compute SVG mark (viewBox="0 0 1038 1038", translate(0, 178.5)), rendered in #E46925 with
+    // FillMode.Alternate so the inner square figure cuts cleanly out of the outer contour.
+    internal static Bitmap RenderSilkComputeLogo(int size)
+    {
+        var dim = Math.Max(1, size);
+        var bitmap = new Bitmap(dim, dim, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var graphics = Graphics.FromImage(bitmap);
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        graphics.Clear(Color.Transparent);
+
+        var scale = dim / 1038f;
+        const float offsetY = 178.5f;
+        using var path = new GraphicsPath(FillMode.Alternate);
+        float cx = 0f, cy = 0f;
+        void Move(float x, float y) { path.StartFigure(); cx = x; cy = y; }
+        void Line(float x, float y)
+        {
+            path.AddLine(cx * scale, (cy + offsetY) * scale, x * scale, (y + offsetY) * scale);
+            cx = x;
+            cy = y;
+        }
+        void Cubic(float x1, float y1, float x2, float y2, float x3, float y3)
+        {
+            path.AddBezier(
+                cx * scale, (cy + offsetY) * scale,
+                x1 * scale, (y1 + offsetY) * scale,
+                x2 * scale, (y2 + offsetY) * scale,
+                x3 * scale, (y3 + offsetY) * scale);
+            cx = x3;
+            cy = y3;
+        }
+
+        Move(0f, 273.63f);
+        Cubic(0f, 269.39f, 1.69f, 265.31f, 4.69f, 262.31f);
+        Line(35.31f, 231.69f);
+        Cubic(38.31f, 228.69f, 42.39f, 227f, 46.63f, 227f);
+        Line(191f, 227f);
+        Cubic(210.88f, 227f, 227f, 210.88f, 227f, 191f);
+        Line(227f, 46.63f);
+        Cubic(227f, 42.39f, 228.69f, 38.31f, 231.69f, 35.31f);
+        Line(262.31f, 4.69f);
+        Cubic(265.31f, 1.69f, 269.39f, 0f, 273.63f, 0f);
+        Line(407.37f, 0f);
+        Cubic(411.61f, 0f, 415.69f, 1.69f, 418.69f, 4.69f);
+        Line(449.31f, 35.31f);
+        Cubic(452.31f, 38.31f, 454f, 42.39f, 454f, 46.63f);
+        Line(454f, 191f);
+        Cubic(454f, 210.88f, 470.12f, 227f, 490f, 227f);
+        Line(634.37f, 227f);
+        Cubic(638.61f, 227f, 642.69f, 228.69f, 645.69f, 231.69f);
+        Line(676.31f, 262.31f);
+        Cubic(679.31f, 265.31f, 681f, 269.39f, 681f, 273.63f);
+        Line(681f, 418f);
+        Cubic(681f, 437.88f, 697.12f, 454f, 717f, 454f);
+        Line(718f, 454f);
+        Cubic(737.88f, 454f, 754f, 437.88f, 754f, 418f);
+        Line(754f, 46.63f);
+        Cubic(754f, 42.39f, 755.69f, 38.31f, 758.69f, 35.31f);
+        Line(789.31f, 4.69f);
+        Cubic(792.31f, 1.69f, 796.39f, 0f, 800.63f, 0f);
+        Line(991.37f, 0f);
+        Cubic(995.61f, 0f, 999.69f, 1.69f, 1002.69f, 4.69f);
+        Line(1033.31f, 35.31f);
+        Cubic(1036.31f, 38.31f, 1038f, 42.39f, 1038f, 46.63f);
+        Line(1038f, 107.37f);
+        Cubic(1038f, 111.61f, 1036.31f, 115.69f, 1033.31f, 118.69f);
+        Line(1002.69f, 149.31f);
+        Cubic(999.69f, 152.31f, 995.61f, 154f, 991.37f, 154f);
+        Line(944f, 154f);
+        Cubic(924.12f, 154f, 908f, 170.12f, 908f, 190f);
+        Line(908f, 567.5f);
+        Cubic(908f, 630.19f, 857.19f, 681f, 794.5f, 681f);
+        Line(46.63f, 681f);
+        Cubic(42.39f, 681f, 38.31f, 679.31f, 35.31f, 676.31f);
+        Line(4.69f, 645.69f);
+        Cubic(1.69f, 642.69f, 0f, 638.61f, 0f, 634.37f);
+        path.CloseFigure();
+
+        Move(252f, 288f);
+        Cubic(252f, 268.12f, 268.12f, 252f, 288f, 252f);
+        Line(393f, 252f);
+        Cubic(412.88f, 252f, 429f, 268.12f, 429f, 288f);
+        Line(429f, 393f);
+        Cubic(429f, 412.88f, 412.88f, 429f, 393f, 429f);
+        Line(288f, 429f);
+        Cubic(268.12f, 429f, 252f, 412.88f, 252f, 393f);
+        path.CloseFigure();
+
+        using var brush = new SolidBrush(Color.FromArgb(255, 228, 105, 37));
+        graphics.FillPath(brush, path);
+        return bitmap;
+    }
+
+    internal static string? Find(PillService service)
     {
         var programs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
-        return app switch
+        return service switch
         {
-            HostApp.Antigravity => Existing(Path.Combine(programs, "Antigravity", "Antigravity.exe")),
-            HostApp.OpenCode => Existing(Path.Combine(programs, "ai.opencode.desktop", "OpenCode.exe")),
-            HostApp.Claude => Package("Claude_", Path.Combine("app", "claude.exe")),
-            HostApp.Codex => Package("OpenAI.Codex_", Path.Combine("app", "ChatGPT.exe")),
+            PillService.Antigravity => Existing(Path.Combine(programs, "Antigravity", "Antigravity.exe")),
+            PillService.OpenCode => Existing(Path.Combine(programs, "ai.opencode.desktop", "OpenCode.exe")),
+            PillService.Claude => Package("Claude_", Path.Combine("app", "claude.exe")),
+            PillService.Codex => Package("OpenAI.Codex_", Path.Combine("app", "ChatGPT.exe")),
             _ => null
         };
     }

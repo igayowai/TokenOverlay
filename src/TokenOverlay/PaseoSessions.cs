@@ -141,13 +141,136 @@ internal static class PaseoAgents
     }
 }
 
+// Paseo agent titles and providers by agent id, for the CPU lines (off the UI thread; not thread-safe).
+// Each agent record lives at $PASEO_HOME\agents\<folder>\<id>.json (or %USERPROFILE%\.paseo\agents\…)
+// and is parsed again only when its file stamp changes.
+internal sealed class PaseoAgentTitles
+{
+    internal const double RescanSeconds = 3;
+    private readonly string _agentsFolder;
+    private readonly Func<double> _clock;
+    private readonly Dictionary<string, (long Length, DateTime At, PaseoAgent? Agent)> _records = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _byId = new(StringComparer.Ordinal);
+    private double? _lastScanAt;
+
+    public PaseoAgentTitles(string? home = null, Func<double>? clock = null)
+    {
+        _agentsFolder = Path.Combine(home ?? DefaultHome, "agents");
+        _clock = clock ?? (() => Environment.TickCount64 / 1000.0);
+    }
+
+    internal static string DefaultHome => DefaultHomeFrom(Environment.GetEnvironmentVariable("PASEO_HOME"));
+
+    internal static string DefaultHomeFrom(string? configured) =>
+        string.IsNullOrWhiteSpace(configured)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".paseo")
+            : configured.Trim();
+
+    internal PaseoAgent? Read(string id)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        if (_byId.TryGetValue(id, out var path))
+        {
+            var info = new FileInfo(path);
+            if (info.Exists)
+            {
+                if (!_records.TryGetValue(path, out var known) || known.Length != info.Length || known.At != info.LastWriteTimeUtc)
+                {
+                    try
+                    {
+                        known = (info.Length, info.LastWriteTimeUtc, PaseoAgents.Parse(File.ReadAllText(path)));
+                        _records[path] = known;
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
+                if (_records.TryGetValue(path, out var current) && current.Agent is { } agent && agent.Id == id) return agent;
+            }
+            else
+            {
+                _records.Remove(path);
+                _byId.Remove(id);
+            }
+        }
+        if (!ScanDue()) return null;
+        Scan();
+        return _byId.TryGetValue(id, out var found) && _records.TryGetValue(found, out var rec) ? rec.Agent : null;
+    }
+
+    internal CpuTop.PaseoAgentInfo? ReadInfo(string id)
+    {
+        if (Read(id) is not { } agent) return null;
+        string? resolved = string.IsNullOrWhiteSpace(agent.Title) ? null : agent.Title.Trim();
+        if (resolved is null)
+        {
+            var visited = new HashSet<string>(StringComparer.Ordinal) { agent.Id };
+            var parentId = agent.ParentId;
+            for (var hop = 0; hop < 8 && !string.IsNullOrWhiteSpace(parentId) && visited.Add(parentId); hop++)
+            {
+                if (Read(parentId) is not { } parent) break;
+                if (!string.IsNullOrWhiteSpace(parent.Title))
+                {
+                    resolved = parent.Title.Trim();
+                    break;
+                }
+                parentId = parent.ParentId;
+            }
+        }
+        return new CpuTop.PaseoAgentInfo(resolved, agent.Provider);
+    }
+
+    private bool ScanDue() => _lastScanAt is not { } at || _clock() - at >= RescanSeconds;
+
+    private void Scan()
+    {
+        _lastScanAt = _clock();
+        if (!Directory.Exists(_agentsFolder))
+        {
+            _records.Clear();
+            _byId.Clear();
+            return;
+        }
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nextById = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(_agentsFolder, "*.json", SearchOption.AllDirectories))
+            {
+                seen.Add(file);
+                try
+                {
+                    var info = new FileInfo(file);
+                    if (!_records.TryGetValue(file, out var known) || known.Length != info.Length || known.At != info.LastWriteTimeUtc)
+                    {
+                        known = (info.Length, info.LastWriteTimeUtc, PaseoAgents.Parse(File.ReadAllText(file)));
+                        _records[file] = known;
+                    }
+                    if (known.Agent is { } agent) nextById[agent.Id] = file;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        foreach (var gone in _records.Keys.Where(k => !seen.Contains(k)).ToArray()) _records.Remove(gone);
+        _byId.Clear();
+        foreach (var (agentId, file) in nextById) _byId[agentId] = file;
+    }
+}
+
 internal sealed class PaseoSource
 {
     // Keeps Paseo's route and session versions apart from the other apps'.
     internal const long RouteVersionBase = 1L << 45;
     internal const long SessionVersionBase = -(1L << 40);
-    // A running agent's tokens are counted again at most this often; a finished one's only when its record moves.
+    // A running agent's tokens are counted again at most this often; a finished one's only when its record moves
+    // (or after NilTokenRetry when the prior read returned null).
     private static readonly TimeSpan RunningRecount = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan NilTokenRetry = TimeSpan.FromSeconds(30);
+    private static readonly HashSet<string> CreateAgentTools = new(StringComparer.Ordinal)
+    {
+        "paseo.create_agent",
+        "paseo_create_agent",
+        "mcp__paseo__create_agent"
+    };
 
     private readonly string _agents;
     private readonly string _database;
@@ -208,7 +331,11 @@ internal sealed class PaseoSource
 
     // The agent in front and the block for its sub-agents; the session version moves when another agent comes to front.
     internal (PaseoAgent? Front, bool Matched, PaseoChildren? Children, long SessionVersion, long RouteVersion) Poll(string? windowTitle,
-        Func<PaseoAgent, long?>? openCodeTokens = null)
+        Func<PaseoAgent, long?>? openCodeTokens = null) =>
+        Poll(windowTitle, openCodeTokens, DateTime.UtcNow);
+
+    internal (PaseoAgent? Front, bool Matched, PaseoChildren? Children, long SessionVersion, long RouteVersion) Poll(string? windowTitle,
+        Func<PaseoAgent, long?>? openCodeTokens, DateTime now)
     {
         VisibleTitle = windowTitle;
         var agents = Agents();
@@ -217,7 +344,6 @@ internal sealed class PaseoSource
         PaseoChildren? children = null;
         if (front is not null)
         {
-            var now = DateTime.UtcNow;
             children = PaseoAgents.Children(PaseoAgents.Descendants(agents, front.Id)
                 .Select(c => (c, Tokens(c, now, openCodeTokens))).ToArray());
             // On a top agent that created agents Paseo later detached: one more block, the whole of what it set going
@@ -275,28 +401,107 @@ internal sealed class PaseoSource
         return found;
     }
 
-    // A timeline row of a paseo.create_agent call whose answer names this id as the agent it made.
+    // A timeline row of a create_agent tool call whose answer names this id as the agent it made.
     internal static bool CreatedIn(string row, string id)
     {
+        if (string.IsNullOrEmpty(id)) return false;
         try
         {
             using var document = JsonDocument.Parse(row);
-            if (!document.RootElement.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object
-                || !item.TryGetProperty("name", out var name) || name.GetString() != "paseo.create_agent"
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object
+                || !item.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String
+                || name.GetString() is not { } toolName || !CreateAgentTools.Contains(toolName)
                 || !item.TryGetProperty("detail", out var detail) || detail.ValueKind != JsonValueKind.Object
-                || !detail.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.String)
+                || !detail.TryGetProperty("output", out var output))
                 return false;
-            return System.Text.RegularExpressions.Regex.IsMatch(output.GetString()!,
-                "\"agentId\"\\s*:\\s*\"" + System.Text.RegularExpressions.Regex.Escape(id) + "\"");
+            var pattern = "\"agentId\"\\s*:\\s*\"" + System.Text.RegularExpressions.Regex.Escape(id) + "\"";
+            if (output.ValueKind == JsonValueKind.String)
+                return System.Text.RegularExpressions.Regex.IsMatch(output.GetString()!, pattern);
+            if (output.ValueKind == JsonValueKind.Object)
+            {
+                if (output.TryGetProperty("structuredContent", out var structured) && structured.ValueKind == JsonValueKind.Object
+                    && structured.TryGetProperty("agentId", out var createdId) && createdId.ValueKind == JsonValueKind.String)
+                    return createdId.GetString() == id;
+                if (output.TryGetProperty("agentId", out var directId) && directId.ValueKind == JsonValueKind.String)
+                    return directId.GetString() == id;
+                if (output.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var entry in content.EnumerateArray())
+                    {
+                        if (entry.ValueKind != JsonValueKind.Object
+                            || !entry.TryGetProperty("text", out var textEl) || textEl.ValueKind != JsonValueKind.String
+                            || textEl.GetString() is not { } text)
+                            continue;
+                        if (TryMatchJsonAgentId(text, id, out var matchedJson))
+                        {
+                            if (matchedJson) return true;
+                            continue;
+                        }
+                        if (System.Text.RegularExpressions.Regex.IsMatch(text, pattern)) return true;
+                        if (!System.Text.RegularExpressions.Regex.IsMatch(text, "\"agentId\"\\s*:") && MatchesIdToken(text, id))
+                            return true;
+                    }
+                }
+            }
+            return false;
         }
-        catch (JsonException) { return false; }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return false; }
+    }
+
+    private static bool TryMatchJsonAgentId(string text, string id, out bool matched)
+    {
+        matched = false;
+        var trimmed = text.TrimStart();
+        if (trimmed.Length == 0 || trimmed[0] != '{') return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (root.TryGetProperty("structuredContent", out var structured) && structured.ValueKind == JsonValueKind.Object
+                && structured.TryGetProperty("agentId", out var structuredId))
+            {
+                matched = structuredId.ValueKind == JsonValueKind.String && string.Equals(structuredId.GetString(), id, StringComparison.Ordinal);
+                return true;
+            }
+            if (root.TryGetProperty("agentId", out var directId))
+            {
+                matched = directId.ValueKind == JsonValueKind.String && string.Equals(directId.GetString(), id, StringComparison.Ordinal);
+                return true;
+            }
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool MatchesIdToken(string text, string id)
+    {
+        static bool IsIdChar(char c) => char.IsLetterOrDigit(c) || c is '-' or '_';
+        var index = 0;
+        while ((index = text.IndexOf(id, index, StringComparison.Ordinal)) >= 0)
+        {
+            var beforeOk = index == 0 || !IsIdChar(text[index - 1]);
+            var after = index + id.Length;
+            var afterOk = after == text.Length || !IsIdChar(text[after]);
+            if (beforeOk && afterOk) return true;
+            index++;
+        }
+        return false;
     }
 
     private long? Tokens(PaseoAgent agent, DateTime now, Func<PaseoAgent, long?>? openCodeTokens)
     {
-        if (_tokens.TryGetValue(agent.Id, out var known) && known.Activity == agent.Activity && known.Status == agent.Status
-            && (!agent.Running || now - known.CountedAt < RunningRecount))
-            return known.Tokens;
+        if (_tokens.TryGetValue(agent.Id, out var known) && known.Activity == agent.Activity && known.Status == agent.Status)
+        {
+            if (!agent.Running && known.Tokens is not null) return known.Tokens;
+            var retry = agent.Running ? RunningRecount : NilTokenRetry;
+            if (now - known.CountedAt < retry) return known.Tokens;
+        }
         long? tokens = null;
         try
         {

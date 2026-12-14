@@ -8,6 +8,9 @@ internal sealed partial class OverlayContext
     private readonly AccountProbe _accountProbe = new();
     private long _accountsAt;
     private int _accountsBusy;
+    private readonly object _mineKeyGate = new();
+    private string? _lastClaudeMineKey;
+    private string? _lastCodexMineKey;
 
     private void WatchAccounts()
     {
@@ -24,7 +27,8 @@ internal sealed partial class OverlayContext
 
     private void ObserveAccounts(bool announce)
     {
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var nowDate = DateTimeOffset.UtcNow;
+        var now = nowDate.ToUnixTimeMilliseconds();
         // Claude Code's terminal sign-in is known with its organization first, so on a first run it is the user's own.
         var (code, org) = _accountProbe.ClaudeCode();
         var codeChanged = _accounts.NoteCode(code, org);
@@ -44,11 +48,26 @@ internal sealed partial class OverlayContext
             changes.Add(("Claude", c.From, c.To));
         if (_accountProbe.CodexInUse() is { } codex && _accounts.Observe(AccountBook.Codex, codex, now) is { } x)
             changes.Add(("Codex", x.From, x.To));
-        if (changes.Count == 0 || !announce) return;
+        var claudeMine = _accounts.MineOf(AccountBook.Claude)?.Key;
+        var codexMine = _accounts.MineOf(AccountBook.Codex)?.Key;
+        bool claudeMineChanged, codexMineChanged;
+        lock (_mineKeyGate)
+        {
+            claudeMineChanged = _lastClaudeMineKey is not null && _lastClaudeMineKey != claudeMine;
+            _lastClaudeMineKey = claudeMine;
+            codexMineChanged = _lastCodexMineKey is not null && _lastCodexMineKey != codexMine;
+            _lastCodexMineKey = codexMine;
+        }
+        if (announce)
+        {
+            if (claudeMineChanged) _weekly.ResetForAccountSwitch(claudeMine, nowDate);
+            if (codexMineChanged) _codexWeekly.ResetForAccountSwitch();
+        }
+        if ((changes.Count == 0 && !claudeMineChanged && !codexMineChanged) || !announce) return;
         foreach (var (app, from, to) in changes)
             DiagnosticLog.Info("accounts", $"{app} account changed: {(from.Mine ? "mine" : "other")} → {(to.Mine ? "mine" : "other")}");
         Task.Run(() => { _weekly.Refresh(); _codexWeekly.Refresh(); });
-        if (Volatile.Read(ref _disposed) != 0 || !_form.IsHandleCreated) return;
+        if (changes.Count == 0 || Volatile.Read(ref _disposed) != 0 || !_form.IsHandleCreated) return;
         _form.BeginInvoke(() =>
         {
             var text = string.Join("\n", changes.Select(change => $"{change.App} 계정이 '{change.To.Name}'(으)로 바뀜"
@@ -91,8 +110,21 @@ internal sealed partial class OverlayContext
                     mine.Click += (_, _) =>
                     {
                         _accounts.SetMine(app, account.Key);
+                        if (_accounts.MineOf(app)?.Key != account.Key) return;
                         DiagnosticLog.Info("accounts", $"{app}: own account chosen");
-                        Task.Run(() => { _weekly.Refresh(); _codexWeekly.Refresh(); });
+                        var switchedAt = DateTimeOffset.UtcNow;
+                        lock (_mineKeyGate)
+                        {
+                            if (app == AccountBook.Claude) _lastClaudeMineKey = account.Key;
+                            else if (app == AccountBook.Codex) _lastCodexMineKey = account.Key;
+                        }
+                        Task.Run(() =>
+                        {
+                            if (app == AccountBook.Claude) _weekly.ResetForAccountSwitch(account.Key, switchedAt);
+                            else if (app == AccountBook.Codex) _codexWeekly.ResetForAccountSwitch();
+                            _weekly.Refresh();
+                            _codexWeekly.Refresh();
+                        });
                     };
                     item.DropDownItems.AddRange([rename, mine]);
                     menu.DropDownItems.Add(item);

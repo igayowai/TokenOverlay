@@ -23,10 +23,17 @@ internal static class ContextUsage
         return (double)context / (window ?? ClaudeLimit(model, settingsPath ?? TelemetrySetup.ClaudeSettingsPath));
     }
 
-    // The lines under the ring: the model's short name (left out when unknown) and the limit the ring is measured
-    // against, in thousands below a million and in millions from there ("Opus 5.5\n600K", "1M"). Null without a limit.
-    public static string? Note(string? model, long limit) =>
-        limit <= 0 ? null : (ModelNames.Short(model) is { } name ? name + "\n" : "") + Limit(limit);
+    // The lines under the ring: the model's short name (or custom display name when set, left out when unknown) and the
+    // limit the ring is measured against, in thousands below a million and in millions from there ("Opus 5.5\n600K", "1M").
+    // Null without a limit.
+    public static string? Note(string? model, long limit, string? displayName = null)
+    {
+        if (limit <= 0) return null;
+        var label = displayName is { Length: > 0 } && displayName.Trim() is { Length: > 0 } trimmed
+            ? trimmed
+            : ModelNames.Short(model);
+        return (label is not null ? label + "\n" : "") + Limit(limit);
+    }
 
     private static string Limit(long limit) => Math.Round(limit / 1000.0) is var thousands && thousands >= 1000
         ? $"{thousands / 1000:0.#}M" : $"{thousands:0}K";

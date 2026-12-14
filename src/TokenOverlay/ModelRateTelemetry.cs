@@ -40,6 +40,7 @@ internal sealed class TelemetryStore
 
     public TelemetryStore(int maxSpans = 400000) => _maxSpans = maxSpans;
     private readonly object _gate = new();
+    private readonly object _saveGate = new();
     // Ms: the whole request; Ttft: of that, the wait for the first piece of the answer (null when the event did not carry it).
     private readonly Dictionary<string, (double Ms, double? Ttft)> _claude = new(StringComparer.Ordinal);
     private readonly Queue<string> _claudeOrder = new();
@@ -62,36 +63,38 @@ internal sealed class TelemetryStore
     private const int MaxSavedCodex = 2000;
     private const int MaxSavedPending = 300;
     private bool _dirty;
+    private ulong _changeVersion;
     public bool Dirty { get { lock (_gate) return _dirty; } }
 
     public static string DefaultCachePath => Path.Combine(AppPaths.DataFolder, "model-rate-cache.json");
 
     public string Export()
     {
-        lock (_gate)
+        lock (_gate) return ExportLocked();
+    }
+
+    private string ExportLocked()
+    {
+        var claude = _claudeOrder.Where(_claude.ContainsKey).TakeLast(MaxSavedClaude)
+            .Select(id => _claude[id] is var (ms, ttft) && ttft is double wait ? new object[] { id, ms, wait } : new object[] { id, ms });
+        // Only requests already tied to a turn are worth keeping; the span tree itself is not saved.
+        var streams = _streams.Select(id => (Id: id, Turn: ResolveTurn(id))).Where(s => s.Turn is not null).TakeLast(MaxSavedCodex)
+            .Select(s => new object[] { s.Id, s.Turn!, _spans[s.Id].Milliseconds, _spans[s.Id].EndMs });
+        // Requests of a turn still running do not know their turn yet (its span arrives when the turn ends).
+        // Keep them and the ancestors seen so far, so a restart in the middle of a turn does not lose them.
+        var pending = new List<object[]>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in _unresolvedStreams.TakeLast(MaxSavedPending))
         {
-            _dirty = false;
-            var claude = _claudeOrder.Where(_claude.ContainsKey).TakeLast(MaxSavedClaude)
-                .Select(id => _claude[id] is var (ms, ttft) && ttft is double wait ? new object[] { id, ms, wait } : new object[] { id, ms });
-            // Only requests already tied to a turn are worth keeping; the span tree itself is not saved.
-            var streams = _streams.Select(id => (Id: id, Turn: ResolveTurn(id))).Where(s => s.Turn is not null).TakeLast(MaxSavedCodex)
-                .Select(s => new object[] { s.Id, s.Turn!, _spans[s.Id].Milliseconds, _spans[s.Id].EndMs });
-            // Requests of a turn still running do not know their turn yet (its span arrives when the turn ends).
-            // Keep them and the ancestors seen so far, so a restart in the middle of a turn does not lose them.
-            var pending = new List<object[]>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var id in _unresolvedStreams.TakeLast(MaxSavedPending))
+            string? current = id;
+            for (var hop = 0; hop < 64 && current is not null && _spans.TryGetValue(current, out var info) && seen.Add(current); hop++)
             {
-                string? current = id;
-                for (var hop = 0; hop < 64 && current is not null && _spans.TryGetValue(current, out var info) && seen.Add(current); hop++)
-                {
-                    pending.Add([current, info.Parent ?? "", info.TurnId ?? "", info.Stream ? 1 : 0, info.Milliseconds, info.EndMs]);
-                    current = info.Parent;
-                }
+                pending.Add([current, info.Parent ?? "", info.TurnId ?? "", info.Stream ? 1 : 0, info.Milliseconds, info.EndMs]);
+                current = info.Parent;
             }
-            var waits = _codexWaits.TakeLast(MaxSavedCodex).Select(w => new object[] { w.AtMs, w.TtftMs, w.Output ?? -1 });
-            return JsonSerializer.Serialize(new { version = 1, claude, codexStreams = streams, codexPending = pending, codexWaits = waits });
         }
+        var waits = _codexWaits.TakeLast(MaxSavedCodex).Select(w => new object[] { w.AtMs, w.TtftMs, w.Output ?? -1 });
+        return JsonSerializer.Serialize(new { version = 1, claude, codexStreams = streams, codexPending = pending, codexWaits = waits });
     }
 
     public void Import(string json)
@@ -122,6 +125,7 @@ internal sealed class TelemetryStore
             foreach (var row in Rows(root, "codexWaits", 3))
                 RememberCodexWait(row[0].GetDouble(), row[1].GetDouble(), row[2].GetInt64() is var output and >= 0 ? output : null);
             _dirty = false;
+            unchecked { _changeVersion++; }
         }
     }
 
@@ -134,11 +138,37 @@ internal sealed class TelemetryStore
 
     public void SaveTo(string path)
     {
-        var json = Export();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = path + ".tmp";
-        File.WriteAllText(temporary, json, new UTF8Encoding(false));
-        File.Move(temporary, path, overwrite: true);
+        lock (_saveGate)
+        {
+            string json;
+            ulong captured;
+            lock (_gate)
+            {
+                json = ExportLocked();
+                captured = _changeVersion;
+            }
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+            var tempPath = path + $".{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(tempPath, json, new UTF8Encoding(false));
+                File.Move(tempPath, path, overwrite: true);
+            }
+            catch
+            {
+                if (File.Exists(tempPath) && !Directory.Exists(tempPath))
+                {
+                    try { File.Delete(tempPath); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
+                throw;
+            }
+            lock (_gate)
+            {
+                if (_changeVersion == captured) _dirty = false;
+            }
+        }
     }
 
     public bool LoadFrom(string path)
@@ -164,10 +194,10 @@ internal sealed class TelemetryStore
         if (root.ValueKind != JsonValueKind.Object) return;
         lock (_gate)
         {
-            foreach (var span in Leaves(root, "resourceSpans", "scopeSpans", "spans")) { IngestSpan(span); _dirty = true; }
+            foreach (var span in Leaves(root, "resourceSpans", "scopeSpans", "spans")) { IngestSpan(span); _dirty = true; unchecked { _changeVersion++; } }
             _unresolvedStreams.RemoveAll(id => !_spans.ContainsKey(id) || ResolveTurn(id) is not null);
             if (_unresolvedStreams.Count > 2000) _unresolvedStreams.RemoveRange(0, _unresolvedStreams.Count - 2000);
-            foreach (var log in Leaves(root, "resourceLogs", "scopeLogs", "logRecords")) { IngestLog(log); _dirty = true; }
+            foreach (var log in Leaves(root, "resourceLogs", "scopeLogs", "logRecords")) { IngestLog(log); _dirty = true; unchecked { _changeVersion++; } }
         }
     }
 

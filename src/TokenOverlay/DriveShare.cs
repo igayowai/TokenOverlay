@@ -62,10 +62,10 @@ internal sealed class DriveShare(string folder, string device, string? name = nu
             {
                 var group = Group();
                 var seen = _others.Values.SelectMany(ids => ids).Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Where(id => !IsExcluded(group, id)).Select(id => Root(group, id))
+                    .Where(id => !IsExcluded(group, id)).Select(id => RootOf(group, id))
                     .Where(id => !id.Equals(device, StringComparison.OrdinalIgnoreCase))
                     .Distinct(StringComparer.OrdinalIgnoreCase).Select(id => Shown(group, id)).Order().ToArray();
-                var self = Shown(group, Root(group, device));
+                var self = Shown(group, RootOf(group, device));
                 var people = _people.Values.SelectMany(ids => ids).Select(id => PersonName(group, id))
                     .Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
                 return (seen.Length == 0
@@ -89,8 +89,8 @@ internal sealed class DriveShare(string folder, string device, string? name = nu
         lock (_gate)
         {
             var group = Group();
-            var self = Root(group, device);
-            var others = _others.Values.SelectMany(ids => ids).Where(id => !IsExcluded(group, id)).Select(id => Root(group, id))
+            var self = RootOf(group, device);
+            var others = _others.Values.SelectMany(ids => ids).Where(id => !IsExcluded(group, id)).Select(id => RootOf(group, id))
                 .Where(id => !id.Equals(self, StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             return new(Shown(group, self), others.Length == 1 ? Shown(group, others[0]) : "내 다른 기기");
         }
@@ -147,8 +147,11 @@ internal sealed class DriveShare(string folder, string device, string? name = nu
     internal static string DeviceName() =>
         new string(Environment.MachineName.Select(c => char.IsLetterOrDigit(c) || c == '-' ? c : '_').ToArray());
 
+    internal bool HasOwnFile(string kind) => File.Exists(Path.Combine(folder, $"{device}.{kind}.json"));
+
     // kind: "codex" or "claude". Written whole through a temporary file so Drive never uploads half of it.
-    public void Write(string kind, object payload)
+    // Returns false when it could not be written.
+    public bool Write(string kind, object payload)
     {
         try
         {
@@ -160,15 +163,20 @@ internal sealed class DriveShare(string folder, string device, string? name = nu
             // The first version named the files after the computer name: this computer's old file goes.
             if (_migrated.Add(kind))
             {
-                var legacy = Path.Combine(folder, $"{DeviceName()}.{kind}.json");
-                if (!legacy.Equals(path, StringComparison.OrdinalIgnoreCase) && File.Exists(legacy) && name == Environment.MachineName)
+                try
                 {
-                    File.Delete(legacy);
-                    DiagnosticLog.Info("share", $"removed the old {kind} file named after the computer");
+                    var legacy = Path.Combine(folder, $"{DeviceName()}.{kind}.json");
+                    if (!legacy.Equals(path, StringComparison.OrdinalIgnoreCase) && File.Exists(legacy) && name == Environment.MachineName)
+                    {
+                        File.Delete(legacy);
+                        DiagnosticLog.Info("share", $"removed the old {kind} file named after the computer");
+                    }
                 }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
+            return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     // The user's other devices' files of this kind (see ReadShared); other people's are left out.
@@ -211,7 +219,7 @@ internal sealed class DriveShare(string folder, string device, string? name = nu
                         if (IsExcluded(group, fileDevice)) { document.Dispose(); continue; }
                         if (IsMine(group, fileDevice))
                         {
-                            var root = Root(group, fileDevice);
+                            var root = RootOf(group, fileDevice);
                             result.Add(new(document, null, root.Equals(device, StringComparison.OrdinalIgnoreCase) ? null : Shown(group, root)));
                             ids.Add(fileDevice);
                         }
@@ -302,11 +310,32 @@ internal sealed class DriveShare(string folder, string device, string? name = nu
         lock (_gate)
         {
             var group = Group();
-            // Whatever pointed at the old one now points at the new one, so no chain is left.
-            foreach (var (id, entry) in group.ToArray())
-                if (entry.MergedInto?.Equals(from, StringComparison.OrdinalIgnoreCase) == true) group[id] = entry with { MergedInto = into };
-            group[from] = (group.GetValueOrDefault(from) ?? new DeviceEntry()) with { MergedInto = into };
-            group.TryAdd(into, new DeviceEntry());
+            var target = RootOf(group, into);
+            if (from.Equals(target, StringComparison.OrdinalIgnoreCase)) return;
+            // Collect every device that reaches `from` (directly or via multiple hops) before mutating,
+            // so dictionary iteration order never breaks multi-hop detection, while guarding against cycles.
+            var toCompress = new List<string>();
+            foreach (var (id, entry) in group)
+            {
+                if (id.Equals(from, StringComparison.OrdinalIgnoreCase) || id.Equals(target, StringComparison.OrdinalIgnoreCase)) continue;
+                if (entry.MergedInto is not { Length: > 0 } current) continue;
+                var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { id };
+                while (current.Length > 0)
+                {
+                    if (current.Equals(from, StringComparison.OrdinalIgnoreCase))
+                    {
+                        toCompress.Add(id);
+                        break;
+                    }
+                    if (!visited.Add(current)) break;
+                    if (group.GetValueOrDefault(current)?.MergedInto is not { Length: > 0 } next) break;
+                    current = next;
+                }
+            }
+            foreach (var id in toCompress)
+                group[id] = group[id] with { MergedInto = target };
+            group[from] = (group.GetValueOrDefault(from) ?? new DeviceEntry()) with { MergedInto = target };
+            group.TryAdd(target, new DeviceEntry());
             SaveGroup(group);
         }
     }
@@ -349,15 +378,24 @@ internal sealed class DriveShare(string folder, string device, string? name = nu
         ShownName(group.GetValueOrDefault(id)?.Name)
         ?? (id.Equals(device, StringComparison.OrdinalIgnoreCase) ? Name : _shownNames.GetValueOrDefault(id) ?? id);
 
-    private static string Root(Dictionary<string, DeviceEntry> group, string id) =>
-        group.GetValueOrDefault(id)?.MergedInto is { Length: > 0 } into ? into : id;
+    private static string RootOf(Dictionary<string, DeviceEntry> group, string id)
+    {
+        var current = id;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { current };
+        while (group.GetValueOrDefault(current)?.MergedInto is { Length: > 0 } next && !string.IsNullOrWhiteSpace(next))
+        {
+            if (!visited.Add(next)) break;
+            current = next;
+        }
+        return current;
+    }
 
     private static bool IsExcluded(Dictionary<string, DeviceEntry> group, string id) =>
-        group.GetValueOrDefault(id)?.Excluded == true || group.GetValueOrDefault(Root(group, id))?.Excluded == true;
+        group.GetValueOrDefault(id)?.Excluded == true || group.GetValueOrDefault(RootOf(group, id))?.Excluded == true;
 
     // A merged device goes with the owner of the one it was merged into.
     private static string? Owner(Dictionary<string, DeviceEntry> group, string id) =>
-        ShownName(group.GetValueOrDefault(Root(group, id))?.Owner);
+        ShownName(group.GetValueOrDefault(RootOf(group, id))?.Owner);
 
     private bool IsMine(Dictionary<string, DeviceEntry> group, string id) =>
         string.Equals(Owner(group, id), Owner(group, device), StringComparison.OrdinalIgnoreCase);

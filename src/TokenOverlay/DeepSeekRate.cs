@@ -112,18 +112,19 @@ internal sealed class DeepSeekRateSource
             {
                 using var doc = JsonDocument.Parse(line);
                 var e = doc.RootElement;
-                if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("type", out var type) || type.GetString() != "assistant"
-                    || !e.TryGetProperty("timestamp", out var stamp) || !DateTimeOffset.TryParse(stamp.GetString(), out var at)
+                if (e.ValueKind != JsonValueKind.Object
+                    || !e.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "assistant"
+                    || !e.TryGetProperty("timestamp", out var stamp) || stamp.ValueKind != JsonValueKind.String || !DateTimeOffset.TryParse(stamp.GetString(), out var at)
                     || !e.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
                     || !message.TryGetProperty("content", out var blocks) || blocks.ValueKind != JsonValueKind.Array) continue;
                 foreach (var block in blocks.EnumerateArray())
-                    if (block.ValueKind == JsonValueKind.Object && block.TryGetProperty("type", out var kind) && kind.GetString() == "tool_use"
+                    if (block.ValueKind == JsonValueKind.Object && block.TryGetProperty("type", out var kind) && kind.ValueKind == JsonValueKind.String && kind.GetString() == "tool_use"
                         && block.TryGetProperty("input", out var input) && input.ValueKind == JsonValueKind.Object
                         && input.TryGetProperty("command", out var command) && command.ValueKind == JsonValueKind.String
                         && StartsWorker(command.GetString()!))
                         calls.Add(at);
             }
-            catch (JsonException) { }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException) { }
         }
         return calls.ToArray();
     }
@@ -199,6 +200,18 @@ internal sealed class DeepSeekRateSource
         }
     }
 
+    // Guards DateTimeOffset.FromUnixTimeMilliseconds against out-of-range timestamps in malformed logs.
+    internal static bool TryFromUnixTimeMilliseconds(long ms, out DateTimeOffset dt)
+    {
+        if (ms is < -62135596800000L or > 253402300799999L)
+        {
+            dt = default;
+            return false;
+        }
+        dt = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+        return true;
+    }
+
     // The message's first token, timed as DSH times it (DeepSeekEvents.FirstPiece).
     private static long? FirstPiece(JsonElement data) => DeepSeekEvents.FirstPiece(data);
 
@@ -220,8 +233,8 @@ internal sealed class DeepSeekRateSource
             {
                 using var doc = JsonDocument.Parse(line);
                 var e = doc.RootElement;
-                if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("time", out var t) || !t.TryGetInt64(out var time)) continue;
-                switch (e.TryGetProperty("type", out var type) ? type.GetString() : null)
+                if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("time", out var t) || t.ValueKind != JsonValueKind.Number || !t.TryGetInt64(out var time) || !TryFromUnixTimeMilliseconds(time, out _)) continue;
+                switch (e.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String ? type.GetString() : null)
                 {
                     case "turn/start":
                         turnStart = time; stepStart = null; output = 0; modelMs = 0; requestMs = 0; requests = 0; model = null; cacheRead = 0; cacheMiss = 0;
@@ -231,13 +244,14 @@ internal sealed class DeepSeekRateSource
                         stepStart = time;
                         break;
                     case "assistant/message" when turnStart is not null && e.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object:
-                        if (data.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object
-                            && usage.TryGetProperty("outputTokens", out var o) && o.TryGetInt64(out var tokens))
-                            output += tokens;
-                        if (usage.ValueKind == JsonValueKind.Object)
+                        if (data.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
                         {
-                            if (usage.TryGetProperty("cacheReadTokens", out var read) && read.TryGetInt64(out var r)) cacheRead += r;
-                            if (usage.TryGetProperty("inputTokens", out var miss) && miss.TryGetInt64(out var i)) cacheMiss += i;
+                            if (usage.TryGetProperty("outputTokens", out var o) && o.ValueKind == JsonValueKind.Number && o.TryGetInt64(out var tokens))
+                                output += tokens;
+                            if (usage.TryGetProperty("cacheReadTokens", out var read) && read.ValueKind == JsonValueKind.Number && read.TryGetInt64(out var r))
+                                cacheRead += r;
+                            if (usage.TryGetProperty("inputTokens", out var miss) && miss.ValueKind == JsonValueKind.Number && miss.TryGetInt64(out var i))
+                                cacheMiss += i;
                         }
                         // From the first streamed piece; a message without stream times counts from its step's start.
                         var from = FirstPiece(data) ?? stepStart;
@@ -259,15 +273,17 @@ internal sealed class DeepSeekRateSource
                         break;
                     case "turn/end" when turnStart is long began:
                         // Too short to time gives no rate rather than a wild one; the earlier task stays on screen.
-                        if (output > 0 && modelMs >= 200 && time - began >= 200)
-                            last = new(output, (time - began) / 1000.0, requestMs / 1000.0, modelMs / 1000.0, requests, model, DateTimeOffset.FromUnixTimeMilliseconds(time))
-                                { Started = DateTimeOffset.FromUnixTimeMilliseconds(began), CacheRead = cacheRead, CacheMiss = cacheMiss,
+                        if (output > 0 && modelMs >= 200 && time - began >= 200
+                            && TryFromUnixTimeMilliseconds(time, out var endedAt)
+                            && TryFromUnixTimeMilliseconds(began, out var startedAt))
+                            last = new(output, (time - began) / 1000.0, requestMs / 1000.0, modelMs / 1000.0, requests, model, endedAt)
+                                { Started = startedAt, CacheRead = cacheRead, CacheMiss = cacheMiss,
                                     Providers = providers.OrderByDescending(route => route.Value).Select(route => route.Key).ToArray() };
                         turnStart = null;
                         break;
                 }
             }
-            catch (JsonException) { }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException) { }
         }
         return last;
     }

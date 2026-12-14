@@ -48,6 +48,7 @@ internal sealed partial class OverlayContext
             agent => agent.NativeId is { } id ? _paseoOpenCode.SpentTokens(id) : null);
         TokenSnapshot? shown = null;
         string? error = null;
+        if (front?.Provider == "claude") _weekly.NotePresence(DateTimeOffset.UtcNow);
         if (front is null) error = "Paseo 에이전트 없음";
         else if (front.NativeId is not { Length: > 0 } native) error = "Paseo 에이전트의 세션 확인 대기";
         else

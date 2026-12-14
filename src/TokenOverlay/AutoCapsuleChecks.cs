@@ -225,33 +225,40 @@ internal static class AutoCapsuleChecks
             var on=OverlayLayoutCalculator.Calculate(request with {Presentation=noted with {CpuMeter=true}});
             var bar=on.CpuBarBounds;
             var m=OverlayRenderMetrics.Create(dpi,on.ScalePercent);
-            var gap=AutoCapsule.RingSize(dpi,on.ScalePercent).Margin;
+            var (disc,margin)=AutoCapsule.RingSize(dpi,on.ScalePercent);
+            var baseGap=Math.Max(2,m.MetricGap/2);
+            var rowHeight=AutoCapsule.MeterRowHeight(disc,margin,dpi,on.ScalePercent,baseGap);
+            var barGap=AutoCapsule.MeterBarGap(margin,dpi,on.ScalePercent);
+            var extraRow=rowHeight-(disc+baseGap);
             // The CPU line over the meters' row (2026-11-09): the row and the capsule move down by it; at the host's top
             // right the window keeps its top (the host is taken as lower by the line too) and grows down.
             var line=on.TopLineBounds.Height;
-            IntRect Down(IntRect r)=>r with {Y=r.Y+line};
+            var ringY=on.RingModuleBounds.Top+(rowHeight-on.RingBounds.Height)/2;
             Check(off.TopLineBounds.IsEmpty && line>0 && on.TopLineBounds==new IntRect(on.CapsuleBounds.X,off.RingBounds.Y,on.CapsuleBounds.Width,line)
                 && on.TopLineBounds.Bottom==on.RingModuleBounds.Top && line<on.RingBounds.Height
                 && TokenStripForm.CapsuleWithRow(on).Top==on.TopLineBounds.Top,
                 $"CPU line: two thin lines over the meters' row (2026-11-15), under the ring's height, inside the one rectangle ({dpi} DPI; {on.TopLineBounds})");
             Check(!off.FullTopRow && off.CpuBarBounds.IsEmpty && on.FullTopRow
-                && on.RingModuleBounds==new IntRect(on.CapsuleBounds.X,on.RingBounds.Y,on.CapsuleBounds.Width,on.RingBounds.Height)
-                && on.RingBounds==Down(off.RingBounds) && on.RingNoteBounds==Down(off.RingNoteBounds) && on.CapsuleBounds==Down(off.CapsuleBounds)
-                && on.WindowBounds==off.WindowBounds with {Height=off.WindowBounds.Height+line}
-                && bar.Width*8<=bar.Height*7+8 && bar.Width*2>=bar.Height && bar.Left>on.CapsuleBounds.Left && bar.Top>on.RingBounds.Top && bar.Bottom<on.RingBounds.Bottom
-                && on.RamBarBounds==bar with {X=bar.Right+gap} && on.PageBarBounds==bar with {X=on.RamBarBounds.Right+gap}
+                && on.RingModuleBounds==new IntRect(on.CapsuleBounds.X,on.TopLineBounds.Bottom,on.CapsuleBounds.Width,rowHeight)
+                && on.RingModuleBounds.Bottom==on.CapsuleBounds.Top
+                && on.RingBounds==off.RingBounds with {Y=ringY} && on.RingNoteBounds==off.RingNoteBounds with {Y=ringY}
+                && on.CapsuleBounds==off.CapsuleBounds with {Y=off.CapsuleBounds.Y+line+extraRow}
+                && on.WindowBounds==off.WindowBounds with {Height=off.WindowBounds.Height+line+extraRow}
+                && bar.Width*8<=bar.Height*7+8 && bar.Width*2>=bar.Height && bar.Left>on.CapsuleBounds.Left
+                && bar.Top>=on.RingModuleBounds.Top && bar.Bottom<on.RingModuleBounds.Bottom
+                && on.RamBarBounds==bar with {X=bar.Right+barGap} && on.PageBarBounds==bar with {X=on.RamBarBounds.Right+barGap}
                 && on.PageBarBounds.Right<on.RingNoteBounds.Left,
-                $"Meters: the row runs the capsule's width, the ring, its lines, the capsule and the window stay; CPU, memory and page file bars at most 7 wide to 8 tall, a margin apart ({dpi} DPI; {bar} {on.RamBarBounds} {on.PageBarBounds} {on.RingNoteBounds} {on.CapsuleBounds})");
+                $"Meters: the row runs the capsule's width with room for bottom spec captions, the ring centred vertically; CPU, memory and GPU bars at most 7 wide to 8 tall, barGap apart ({dpi} DPI; {bar} {on.RamBarBounds} {on.PageBarBounds} {on.RingNoteBounds} {on.CapsuleBounds})");
             using var form=new TokenStripForm();
             _=form.Handle;
             form.SetPresentation(noted with {CpuMeter=true});
             form.ApplyTheme(OverlayThemePalette.For(OverlayThemeKind.Light));
             form.ApplyLayout(on);
             using(var probe=Graphics.FromHwnd(IntPtr.Zero))
-                Check(form.Region is {} shape && shape.IsVisible(on.CapsuleBounds.X+1,on.RingBounds.Top+m.CapsuleRadius+1,probe)
-                    && shape.IsVisible(bar.Left,bar.Top,probe) && shape.IsVisible(on.CapsuleBounds.X+on.CapsuleBounds.Width/3,on.RingBounds.Top+1,probe)
+                Check(form.Region is {} shape && shape.IsVisible(on.CapsuleBounds.X+1,on.RingModuleBounds.Top+m.CapsuleRadius+1,probe)
+                    && shape.IsVisible(bar.Left,bar.Top,probe) && shape.IsVisible(on.CapsuleBounds.X+on.CapsuleBounds.Width/3,on.RingModuleBounds.Top+1,probe)
                     && !shape.IsVisible(on.CapsuleBounds.X,on.TopLineBounds.Top,probe) && !shape.IsVisible(on.CapsuleBounds.Right-1,on.CapsuleBounds.Bottom-1,probe)
-                    && form.WindowShapeContains(on.CapsuleBounds.X+1,on.RingBounds.Top+m.CapsuleRadius+1),
+                    && form.WindowShapeContains(on.CapsuleBounds.X+1,on.RingModuleBounds.Top+m.CapsuleRadius+1),
                     $"CPU meter: the window is one rounded rectangle over the row and the capsule ({dpi} DPI)");
             if(dpi!=144) continue;
             foreach(var kind in new[]{OverlayThemeKind.Light,OverlayThemeKind.Dark})
@@ -284,14 +291,14 @@ internal static class AutoCapsuleChecks
             // Python by its logo, from a python.exe on this PC's PATH (2026-11-10); "python-name" is the same line without it.
             // Who started it (2026-11-15): the app's own icon from a program running on this PC, ahead of the program;
             // "-word" pictures are the same lines where the app gives no icon.
-            foreach(var (name,text,logo,app) in new[]{("claude","Claude python 10% · 토큰 오버레이",(string?)null,(string?)null),("app","KakaoTalk 3%",null,null),
-                ("long","Claude dotnet 37% · 사진 폴더 정리·중복 파일 찾기 · 새 이름 규칙",null,CpuTop.LogoFile("Claude")),("waiting",(string?)null,null,null),
-                ("python","Claude python 45% · C 판정 — 실측 기준·판정 도구",PythonOnPath(),CpuTop.LogoFile("Claude")),
-                ("python-name","Claude python 45% · C 판정 — 실측 기준·판정 도구",null,null),
-                ("gpt","GPT python 30%",PythonOnPath(),CpuTop.LogoFile("GPT")),("opencode","OpenCode node 12%",null,CpuTop.LogoFile("OpenCode")),
-                ("deepseek","DeepSeek python 20%",PythonOnPath(),CpuTop.LogoFile("DeepSeek")),("antigravity","Antigravity 8% · 앱",null,CpuTop.LogoFile("Antigravity")),
-                ("gpt-word","GPT python 30%",PythonOnPath(),null),
-                ("gpt-thread","GPT python 44% · 긴 문서 요약",PythonOnPath(),CpuTop.LogoFile("GPT"))})
+            foreach(var (name,text,logo,app) in new[]{("claude","10% Claude 토큰 오버레이 · python",(string?)null,(string?)null),("app","3% KakaoTalk",null,null),
+                ("long","37% Claude 사진 폴더 정리·중복 파일 찾기 · 새 이름 규칙 · dotnet",null,CpuTop.LogoFile("Claude")),("waiting",(string?)null,null,null),
+                ("python","45% Claude C 판정 — 실측 기준·판정 도구 · python",null,CpuTop.LogoFile("Claude")),
+                ("python-name","45% Claude C 판정 — 실측 기준·판정 도구 · python",null,null),
+                ("gpt","30% GPT python",PythonOnPath(),CpuTop.LogoFile("GPT")),("opencode","12% OpenCode node",null,CpuTop.LogoFile("OpenCode")),
+                ("deepseek","20% DeepSeek python",PythonOnPath(),CpuTop.LogoFile("DeepSeek")),("antigravity","8% Antigravity · 앱",null,CpuTop.LogoFile("Antigravity")),
+                ("gpt-word","30% GPT python",PythonOnPath(),null),
+                ("gpt-thread","44% GPT 긴 문서 요약 · python",null,CpuTop.LogoFile("GPT"))})
             {
                 form.ApplyTheme(OverlayThemePalette.For(kind));
                 form.SetMeters(1.0,0.72,Gpu(30,35));
@@ -302,15 +309,15 @@ internal static class AutoCapsuleChecks
             // Two lines (2026-11-15): the busiest group, then the next, each with its own icons.
             foreach(var kind in new[]{OverlayThemeKind.Light,OverlayThemeKind.Dark})
             foreach(var (name,rows) in new (string,CpuTop.TopRow[])[]{
-                ("two",[new("GPT python 44% · 긴 문서 요약",PythonOnPath(),CpuTop.LogoFile("GPT")),new("Claude python 6% · 토큰 오버레이",PythonOnPath(),CpuTop.LogoFile("Claude"))]),
-                ("two-app",[new("Claude python 45% · C 판정 — 실측 기준·판정 도구",PythonOnPath(),CpuTop.LogoFile("Claude")),new("KakaoTalk 3%",null,null)]),
-                ("one",[new("Claude python 45% · C 판정 — 실측 기준·판정 도구",PythonOnPath(),CpuTop.LogoFile("Claude"))]),
-                ("app-itself",[new("Claude 5% · 앱",null,CpuTop.LogoFile("Claude")),new("Claude python 1% · 토큰 오버레이",PythonOnPath(),CpuTop.LogoFile("Claude"))]),
+                ("two",[new("44% GPT 긴 문서 요약 · python",null,CpuTop.LogoFile("GPT")),new("6% Claude 토큰 오버레이 · python",null,CpuTop.LogoFile("Claude"))]),
+                ("two-app",[new("45% Claude C 판정 — 실측 기준·판정 도구 · python",null,CpuTop.LogoFile("Claude")),new("3% KakaoTalk",null,null)]),
+                ("one",[new("45% Claude C 판정 — 실측 기준·판정 도구 · python",null,CpuTop.LogoFile("Claude"))]),
+                ("app-itself",[new("5% Claude · 앱",null,CpuTop.LogoFile("Claude")),new("1% Claude 토큰 오버레이 · python",null,CpuTop.LogoFile("Claude"))]),
                 // 2026-11-18: another app ran a Claude session's work; Claude's icon ahead of the name (the user's pick).
-                ("session-badge",[new("OpenCode python 48% · 빌드 확인",PythonOnPath(),CpuTop.LogoFile("OpenCode"),CpuTop.LogoFile("Claude")),
-                    new("Claude DiracLive 10% · 긴 문서 요약",null,CpuTop.LogoFile("Claude"))]),
-                ("session-badge-gpt",[new("GPT python 30% · 빌드 확인",PythonOnPath(),CpuTop.LogoFile("GPT"),CpuTop.LogoFile("Claude")),
-                    new("OpenCode node 12% · 사진 폴더 정리·중복 파일 찾기 · 새 이름 규칙",null,CpuTop.LogoFile("OpenCode"),CpuTop.LogoFile("Claude"))])})
+                ("session-badge",[new("48% OpenCode 빌드 확인 · python",null,CpuTop.LogoFile("OpenCode"),CpuTop.LogoFile("Claude")),
+                    new("10% Claude 긴 문서 요약 · DiracLive",null,CpuTop.LogoFile("Claude"))]),
+                ("session-badge-gpt",[new("30% GPT 빌드 확인 · python",null,CpuTop.LogoFile("GPT"),CpuTop.LogoFile("Claude")),
+                    new("12% OpenCode 사진 폴더 정리·중복 파일 찾기 · 새 이름 규칙 · node",null,CpuTop.LogoFile("OpenCode"),CpuTop.LogoFile("Claude"))])})
             {
                 form.ApplyTheme(OverlayThemePalette.For(kind));
                 form.SetMeters(1.0,0.72,Gpu(30,35));
@@ -332,7 +339,7 @@ internal static class AutoCapsuleChecks
                 form.ApplyLayout(OverlayLayoutCalculator.Calculate(request with {Presentation=hinted}));
                 form.ApplyTheme(OverlayThemePalette.For(kind));
                 form.SetMeters(0.25,0.54,Gpu(34,35));
-                form.SetTopLines([new("GPT python 13% · 빌드 확인",PythonOnPath(),CpuTop.LogoFile("GPT")),new("Claude python 1% · 토큰 오버레이",PythonOnPath(),CpuTop.LogoFile("Claude"))]);
+                form.SetTopLines([new("13% GPT 빌드 확인 · python",null,CpuTop.LogoFile("GPT")),new("1% Claude 토큰 오버레이 · python",null,CpuTop.LogoFile("Claude"))]);
                 using var shot=Shot(form);
                 shot.Save(Path.Combine(directory,$"compact-{(kind==OverlayThemeKind.Light?"light":"dark")}-{name}.png"));
             }
@@ -346,14 +353,14 @@ internal static class AutoCapsuleChecks
                 "CPU line: python, pythonw, python3.14 and other languages' runtimes (java, node, dotnet …, 2026-11-18) go by their icon; other programs by name");
             // Draft pictures of the runtimes by their own icons, from the programs on this PC (2026-11-18).
             foreach(var kind in new[]{OverlayThemeKind.Light,OverlayThemeKind.Dark})
-            foreach(var (name,text,exe) in new[]{("java","Claude java 10% · 빌드 확인","java"),("node","GPT node 12% · 긴 문서 요약","node"),
-                ("dotnet","Claude dotnet 37% · 토큰 오버레이","dotnet")})
+            foreach(var (name,launcherWord,text,exe) in new[]{("java","Claude","10% Claude java","java"),("node","GPT","12% GPT node","node"),
+                ("dotnet","Claude","37% Claude dotnet","dotnet")})
             {
                 var file=RunningOrOnPath(exe);
                 if(file is null) { Console.WriteLine($"SKIP CPU line {name} draft: no {exe}.exe running or on PATH"); continue; }
                 form.ApplyTheme(OverlayThemePalette.For(kind));
                 form.SetMeters(1.0,0.72,Gpu(30,35));
-                form.SetTopLines([new(text,file,CpuTop.LogoFile(text[..text.IndexOf(' ')])),new("Claude python 6% · 토큰 오버레이",PythonOnPath(),CpuTop.LogoFile("Claude"))]);
+                form.SetTopLines([new(text,file,CpuTop.LogoFile(launcherWord)),new("6% Claude 토큰 오버레이 · python",null,CpuTop.LogoFile("Claude"))]);
                 using var shot=Shot(form);
                 shot.Save(Path.Combine(directory,$"topline-{(kind==OverlayThemeKind.Light?"light":"dark")}-{name}.png"));
             }
@@ -362,7 +369,7 @@ internal static class AutoCapsuleChecks
             if(python is null) Console.WriteLine("SKIP CPU line logo: no python.exe on PATH");
             else
             {
-                Bitmap Line(string? logo){ form.SetTopLine("python 45% · 세션",logo); return Shot(form); }
+                Bitmap Line(string? logo){ form.SetTopLine("45% python",logo); return Shot(form); }
                 using var named=Line(null);
                 using var logoed=Line(python);
                 using var wrong=Line(Path.Combine(directory,"no-such-file.exe"));
@@ -373,17 +380,17 @@ internal static class AutoCapsuleChecks
                 if(CpuTop.LogoFile("Claude") is not { } claudeFile) Console.WriteLine("SKIP CPU line app icon: no claude.exe running");
                 else
                 {
-                    Bitmap Started(string? app){ form.SetTopLine("Claude python 45% · 세션",python,app); return Shot(form); }
+                    Bitmap Started(string? app){ form.SetTopLine("45% Claude python",python,app); return Shot(form); }
                     using var word=Started(null);
                     using var icon=Started(claudeFile);
                     using var none=Started(Path.Combine(directory,"no-such-file.exe"));
                     Check(!Same(word,icon) && Same(word,none),"CPU line: the starting app's own icon replaces its word; without one the word stays");
-                    Bitmap Marked(string text,string? badge){ form.SetTopLine(text,python,claudeFile,badge); return Shot(form); }
-                    using var plain=Marked("GPT python 45% · 세션",null);
-                    using var marked=Marked("GPT python 45% · 세션",claudeFile);
-                    using var missing=Marked("GPT python 45% · 세션",Path.Combine(directory,"no-such-file.exe"));
-                    using var bare=Marked("GPT python 45%",null);
-                    using var bareMarked=Marked("GPT python 45%",claudeFile);
+                    Bitmap Marked(string text,string? logo,string? badge){ form.SetTopLine(text,logo,claudeFile,badge); return Shot(form); }
+                    using var plain=Marked("45% GPT 세션 · python",null,null);
+                    using var marked=Marked("45% GPT 세션 · python",null,claudeFile);
+                    using var missing=Marked("45% GPT 세션 · python",null,Path.Combine(directory,"no-such-file.exe"));
+                    using var bare=Marked("45% GPT python",python,null);
+                    using var bareMarked=Marked("45% GPT python",python,claudeFile);
                     Check(!Same(plain,marked) && Same(plain,missing) && Same(bare,bareMarked),
                         "CPU line: Claude's icon goes ahead of the session's name when asked; nothing without its icon or without a name");
                 }
@@ -410,7 +417,7 @@ internal static class AutoCapsuleChecks
         // The CPU line's reading: groups by program, a process under a session's claude.exe counted for the session.
         {
             const string sid="1a2b3c4d-0000-4000-8000-000000000001";
-            CpuTop.Proc P(int pid,int parent,string exe,long used,string? session=null,long created=10)=>new(pid,parent,exe,created,used,session);
+            CpuTop.Proc P(int pid,int parent,string exe,long used,string? session=null,long created=10,string? paseoAgent=null)=>new(pid,parent,exe,created,used,session,paseoAgent);
             CpuTop.Proc[] Tree(long python,long chrome,long node)=>[
                 P(100,4,"explorer.exe",1),
                 P(200,100,"chrome.exe",chrome/4),P(201,200,"chrome.exe",chrome-chrome/4),
@@ -420,11 +427,11 @@ internal static class AutoCapsuleChecks
             var reused=new[]{P(100,4,"explorer.exe",0),P(500,100,"game.exe",5,created:50),P(600,500,"helper.exe",70,created:20)};
             // Seen 2026-11-09: python workers under `timeout`, whose shell had exited.
             var orphaned=new[]{P(700,8456,"timeout.exe",0),P(701,700,"timeout.exe",0),P(702,701,"python.exe",2),P(703,702,"python.exe",30),P(704,702,"python.exe",31)};
-            Check(CpuTop.Line(Tree(50,40,20),1000,Title)=="Claude python 5% · 토큰 오버레이"
-                && CpuTop.Line(Tree(20,40,10),1000,Title)=="chrome 4%"
-                && CpuTop.Line(Tree(20,40,60),1000,Title)=="Claude node 6% · "+CpuTop.UnknownSession
-                && CpuTop.Line(Tree(50,40,20),1000,_=>null)=="Claude python 5% · 1a2b3c4d"
-                && CpuTop.Line(reused,1000,Title)=="helper 7%" && CpuTop.Line(orphaned,1000,Title)=="python 6%"
+            Check(CpuTop.Line(Tree(50,40,20),1000,Title)=="5% Claude 토큰 오버레이 · python"
+                && CpuTop.Line(Tree(20,40,10),1000,Title)=="4% chrome"
+                && CpuTop.Line(Tree(20,40,60),1000,Title)=="6% Claude "+CpuTop.UnknownSession+" · node"
+                && CpuTop.Line(Tree(50,40,20),1000,_=>null)=="5% Claude 1a2b3c4d · python"
+                && CpuTop.Line(reused,1000,Title)=="7% helper" && CpuTop.Line(orphaned,1000,Title)=="6% python"
                 && CpuTop.Line(Tree(0,0,0).Select(p=>p with {Used=-1}).ToArray(),1000,Title) is null && CpuTop.Line(Tree(50,40,20),0,Title) is null
                 && CpuTop.SessionOf($"\"C:\\x\\claude.exe\" --output-format stream-json --resume {sid} --verbose")==sid
                 && CpuTop.SessionOf("claude.exe --output-format stream-json --await-claim")==""
@@ -445,20 +452,26 @@ internal static class AutoCapsuleChecks
                 var handed=Tree(5,4,2).Concat([P(360,310,"codex.exe",1),P(370,360,"python.exe",80)]).ToArray();
                 var lines=new[]{CpuTop.Line(gpt,1000,Title),CpuTop.Line(gptHelper,1000,Title),CpuTop.Line(openCode,1000,Title),CpuTop.Line(deepSeek,1000,Title),
                     CpuTop.Line(antigravity,1000,Title),CpuTop.Line(app,1000,Title),CpuTop.Line(handed,1000,Title)};
-                Check(lines.SequenceEqual(new[]{"GPT python 9%","GPT 7% · 앱","OpenCode node 13%","DeepSeek python 20%","Antigravity 8% · 앱","Claude 3% · 앱","GPT python 9% · 토큰 오버레이"})
+                Check(lines.SequenceEqual(new[]{"9% GPT python","7% GPT · 앱","13% OpenCode node","20% DeepSeek python","8% Antigravity · 앱","3% Claude · 앱","9% GPT 토큰 오버레이 · python"})
                     && CpuTop.LauncherOf("CODEX.EXE")?.Word=="GPT" && CpuTop.LauncherOf("opencode-pty.exe")?.Word=="OpenCode" && CpuTop.LauncherOf("python.exe") is null
-                    && CpuTop.LauncherWord("Claude") is not null && CpuTop.LauncherWord("python") is null,
-                    $"CPU line: the app that started the work goes first (Claude, GPT, OpenCode, DeepSeek, Antigravity; the nearest one), alone for its own processes ({string.Join(" | ",lines)})");
+                    && CpuTop.LauncherWord("Claude") is not null && CpuTop.LauncherWord("Paseo")==CpuTop.PaseoLauncher && CpuTop.LauncherWord("python") is null
+                    && CpuTop.IsShareWord("0%") && CpuTop.IsShareWord("15%") && CpuTop.IsShareWord("100%")
+                    && !CpuTop.IsShareWord("") && !CpuTop.IsShareWord("%") && !CpuTop.IsShareWord("CPU") && !CpuTop.IsShareWord("15%x") && !CpuTop.IsShareWord("-5%"),
+                    $"CPU line: leading share then launcher (Claude, GPT, OpenCode, DeepSeek, Antigravity, Paseo), name before trailing process ({string.Join(" | ",lines)})");
                 // 2026-11-18, seen live: an OpenCode CLI a Claude session had started (its parent gone, the session's id in
-                // its environment) ran python; the line read "OpenCode python 48% · 작업 세션" and was taken for an
-                // OpenCode session. Claude's icon goes ahead of the name then (the user's pick), never for Claude's own work
-                // or a name that is no Claude session's.
+                // its environment) ran python; Claude's icon goes ahead of the name then (the user's pick), never for
+                // Claude's own work or a name that is no Claude session's.
                 var handedOpenCode=new[]{P(100,4,"explorer.exe",1),P(900,8456,"opencode.exe",2,sid),P(910,900,"bash.exe",0),P(920,910,"python.exe",480)};
                 bool Badge(CpuTop.Proc[] procs)=>CpuTop.Lines(procs,1000,Title,1)[0].ClaudeName;
-                Check(CpuTop.Line(handedOpenCode,1000,Title)=="OpenCode python 48% · 토큰 오버레이" && Badge(handedOpenCode) && Badge(handed)
+                Check(CpuTop.Line(handedOpenCode,1000,Title)=="48% OpenCode 토큰 오버레이 · python" && Badge(handedOpenCode) && Badge(handed)
                     && !Badge(Tree(50,40,20)) && !Badge(gpt) && !Badge(openCode) && !Badge(app)
                     && !CpuTop.Lines(orphaned.Select(p=>p.Pid==700?p with {Session=sid}:p).ToArray(),1000,Title,1)[0].ClaudeName,
                     "CPU line: Claude's icon marks a Claude session's name when another app (OpenCode, GPT) ran the work, not Claude's own");
+                // A session title starting with "python" sets Named=true so it is never mistaken for a runtime logo.
+                var pythonTitleRow=CpuTop.Lines(Tree(50,40,20),1000,id=>id==sid?"python 리팩터링":null,1)[0];
+                Check(pythonTitleRow.Text=="5% Claude python 리팩터링 · python" && pythonTitleRow.Named
+                    && !CpuTop.Lines(gpt,1000,Title,1)[0].Named && !CpuTop.Lines(app,1000,Title,1)[0].Named,
+                    "CPU line: Named marks session/agent/thread titles (even starting with python) so runtime logos stay off");
             }
             var reports=Directory.CreateTempSubdirectory("cputop-");
             try
@@ -476,14 +489,18 @@ internal static class AutoCapsuleChecks
             static byte[] Block(params string[] vars)=>System.Text.Encoding.Unicode.GetBytes(string.Concat(vars.Select(v=>v+"\0"))+"\0");
             var heads=CpuTop.Orphans(orphaned);
             var named=orphaned.Select(p=>p.Pid==700?p with {Session=sid}:p).ToArray();
+            const string paseoIdA="aaaaaaaa-1111-4000-8000-00000000000a";
             Check(heads.Count==1 && heads[700]==704 && CpuTop.Orphans(Tree(50,40,20)).Count==0
-                && CpuTop.Line(named,1000,Title)=="Claude python 6% · 토큰 오버레이"
+                && CpuTop.Line(named,1000,Title)=="6% Claude 토큰 오버레이 · python"
                 && CpuTop.FindSession(Block("PATH=C:\\x","CLAUDE_CODE_SESSION_ID="+sid,"OTHER=1"))==sid
                 && CpuTop.FindSession(Block("CLAUDE_CODE_SESSION_ID="+sid))==sid
                 && CpuTop.FindSession(Block("XCLAUDE_CODE_SESSION_ID="+sid))==null
                 && CpuTop.FindSession(Block("CLAUDE_CODE_SESSION_ID=not-an-id-at-all-but-36-chars-long!!"))==null
-                && CpuTop.FindSession(Block("PATH=C:\\x"))==null,
-                "CPU line: work whose shell has exited is named by the session id in its environment, that variable alone");
+                && CpuTop.FindSession(Block("PATH=C:\\x"))==null
+                && CpuTop.FindPaseoAgent(Block("PATH=C:\\x","PASEO_AGENT_ID="+paseoIdA,"OTHER=1"))==paseoIdA
+                && CpuTop.FindPaseoAgent(Block("XPASEO_AGENT_ID="+paseoIdA))==null
+                && CpuTop.FindPaseoAgent(Block("CLAUDE_CODE_SESSION_ID="+sid))==null,
+                "CPU line: work whose shell has exited is named by CLAUDE_CODE_SESSION_ID or PASEO_AGENT_ID in its environment, that variable alone");
             // 2026-11-15, the user: "세션이름은왜안뜨냐" for the Codex app's work; Codex's thread (CODEX_THREAD_ID) names it,
             // only for work GPT started outside a Claude session, and only that one variable is read.
             {
@@ -494,7 +511,7 @@ internal static class AutoCapsuleChecks
                 var handedOver=Tree(5,4,2).Concat([P(360,310,"codex.exe",1),P(370,360,"python.exe",80)]).ToArray();
                 var codexLines=new[]{CpuTop.Line(codex,1000,Title,out _,out _,Thread),CpuTop.Line(codex,1000,Title,out _,out _,_=>null),
                     CpuTop.Line(seek,1000,Title,out _,out _,Thread),CpuTop.Line(handedOver,1000,Title,out _,out _,Thread)};
-                Check(codexLines.SequenceEqual(new[]{"GPT python 9% · 코덱스 스레드","GPT python 9%","DeepSeek python 20%","GPT python 9% · 토큰 오버레이"})
+                Check(codexLines.SequenceEqual(new[]{"9% GPT 코덱스 스레드 · python","9% GPT python","20% DeepSeek python","9% GPT 토큰 오버레이 · python"})
                     && CpuTop.FindCodexThread(Block("PATH=C:\\x","CODEX_THREAD_ID="+thread,"OTHER=1"))==thread
                     && CpuTop.FindCodexThread(Block("CLAUDE_CODE_SESSION_ID="+sid))==null
                     && CpuTop.FindSession(Block("CODEX_THREAD_ID="+thread))==null,
@@ -502,9 +519,103 @@ internal static class AutoCapsuleChecks
                 // The busiest two groups (2026-11-15), the busiest first; one when only one used the processor.
                 var two=CpuTop.Lines(codex.Concat([P(900,100,"KakaoTalk.exe",30)]).ToArray(),1000,Title,2,Thread);
                 var alone=CpuTop.Lines([P(100,4,"explorer.exe",0),P(900,100,"KakaoTalk.exe",30)],1000,Title,2,Thread);
-                Check(two.Select(l=>l.Text).SequenceEqual(new[]{"GPT python 9% · 코덱스 스레드","KakaoTalk 3%"}) && two[0].Heaviest==830 && two[1].Launcher is null
-                    && alone.Select(l=>l.Text).SequenceEqual(new[]{"KakaoTalk 3%"}) && CpuTop.Lines(codex,0,Title).Count==0,
+                Check(two.Select(l=>l.Text).SequenceEqual(new[]{"9% GPT 코덱스 스레드 · python","3% KakaoTalk"}) && two[0].Heaviest==830 && two[0].Named && two[1].Launcher is null && !two[1].Named
+                    && alone.Select(l=>l.Text).SequenceEqual(new[]{"3% KakaoTalk"}) && CpuTop.Lines(codex,0,Title).Count==0,
                     $"CPU lines: the busiest group and the next, each with its own launcher ({string.Join(" | ",two.Select(l=>l.Text))})");
+            }
+            // Paseo agent & sub-agent tracking: splits agents from Paseo UI/daemon, puts host icon before launcher,
+            // puts sub-agent/session title BEFORE trailing child binary (so long binary names never hide the title).
+            {
+                const string idB="bbbbbbbb-2222-4000-8000-00000000000b";
+                const string idC="cccccccc-3333-4000-8000-00000000000c";
+                const string idD="dddddddd-4444-4000-8000-00000000000d";
+                var infos=new Dictionary<string,CpuTop.PaseoAgentInfo>
+                {
+                    [paseoIdA]=new("Track 3·4·5 LOSO","antigravity"),
+                    [idB]=new("Track 1·2 소형","antigravity"),
+                    [idC]=new("리뷰 에이전트","codex"),
+                    [idD]=new("버그 수정","claude"),
+                };
+                CpuTop.PaseoAgentInfo? Info(string id)=>infos.TryGetValue(id,out var v)?v:null;
+                var paseoTree=new[]
+                {
+                    P(100,4,"explorer.exe",0),
+                    P(110,100,"Paseo.exe",20),
+                    P(111,110,"Paseo.exe",70),
+                    P(112,110,"Paseo.exe",10),
+                    P(200,112,"agy.exe",5,paseoAgent:paseoIdA),
+                    P(201,200,"python.exe",130),
+                    P(202,201,"python.exe",145),
+                    P(300,112,"agy.exe",4,paseoAgent:idB),
+                    P(301,300,"cmd.exe",0),
+                    P(302,301,"python.exe",266),
+                };
+                var paseoRows=CpuTop.Lines(paseoTree,1000,Title,3,paseoAgentOf:Info);
+                Check(paseoRows.Select(r=>r.Text).SequenceEqual(new[]{"28% Paseo Antigravity Track 3·4·5 LOSO · python","27% Paseo Antigravity Track 1·2 소형 · python","10% Paseo · 앱"})
+                    && paseoRows[0].Host==CpuTop.PaseoLauncher && paseoRows[0].Launcher?.Word=="Antigravity" && paseoRows[0].Named && !paseoRows[0].ClaudeName
+                    && paseoRows[1].Host==CpuTop.PaseoLauncher && paseoRows[1].Launcher?.Word=="Antigravity" && paseoRows[1].Named && !paseoRows[1].ClaudeName
+                    && paseoRows[2].Host is null && paseoRows[2].Launcher==CpuTop.PaseoLauncher && !paseoRows[2].Named,
+                    $"CPU line: Paseo splits its agents from its UI/daemon with Paseo host icon ({string.Join(" | ",paseoRows.Select(r=>r.Text))})");
+                // Own binary busiest inside Paseo: shows agent title (not "· 앱"), or short id when unnamed.
+                var busyAgy=new[]{P(100,4,"explorer.exe",0),P(110,100,"Paseo.exe",2),P(200,110,"agy.exe",120,paseoAgent:paseoIdA)};
+                Check(CpuTop.Line(busyAgy,1000,Title,Info)=="12% Paseo Antigravity Track 3·4·5 LOSO"
+                    && CpuTop.Line(busyAgy,1000,Title,_=>null)=="12% Paseo Antigravity aaaaaaaa",
+                    "CPU line: own launcher binary inside Paseo shows agent title or short id without trailing process name");
+                // Long child binary name trails after sub-agent title so the title stays visible first.
+                var longChild=new[]{P(100,4,"explorer.exe",0),P(110,100,"Paseo.exe",1),P(400,110,"codex.exe",2,paseoAgent:idC),P(401,400,"recorded-59027bffd9829193.exe",250)};
+                var longRow=CpuTop.Lines(longChild,1000,Title,1,_=>"코덱스 스레드",Info)[0];
+                Check(longRow.Text=="25% Paseo GPT 리뷰 에이전트 · recorded-59027bffd9829193" && longRow.Host==CpuTop.PaseoLauncher && longRow.Launcher?.Word=="GPT" && longRow.Named
+                    && CpuTop.Line(longChild,1000,Title,out _,out _,_=>"코덱스 스레드",_=>new CpuTop.PaseoAgentInfo("","codex"))=="25% Paseo GPT 코덱스 스레드 · recorded-59027bffd9829193",
+                    $"CPU line: sub-agent title goes before long binary name, falling back to Codex thread ({longRow.Text})");
+                // Paseo Claude agent keeps host=Paseo, launcher=Claude, ClaudeName=false.
+                var paseoClaude=new[]{P(100,4,"explorer.exe",0),P(110,100,"Paseo.exe",1),P(500,110,"claude.exe",2,sid,paseoAgent:idD),P(501,500,"python.exe",220)};
+                var claudeRow=CpuTop.Lines(paseoClaude,1000,Title,1,paseoAgentOf:Info)[0];
+                Check(claudeRow.Text=="22% Paseo Claude 버그 수정 · python" && claudeRow.Host==CpuTop.PaseoLauncher && claudeRow.Launcher?.Word=="Claude" && claudeRow.Named && !claudeRow.ClaudeName,
+                    $"CPU line: Paseo Claude agent shows Paseo host and Claude launcher without duplicate session badge ({claudeRow.Text})");
+                // Paseo non-Claude agent with empty title falling back to a Claude session title sets ClaudeName=true.
+                var paseoHanded=new[]{P(100,4,"explorer.exe",0),P(110,100,"Paseo.exe",1),P(510,110,"opencode.exe",2,sid,paseoAgent:idD),P(511,510,"python.exe",220)};
+                var handedFallback=CpuTop.Lines(paseoHanded,1000,Title,1,paseoAgentOf:_=>new CpuTop.PaseoAgentInfo("","opencode"))[0];
+                var handedTitled=CpuTop.Lines(paseoHanded,1000,Title,1,paseoAgentOf:_=>new CpuTop.PaseoAgentInfo("오픈코드 에이전트","opencode"))[0];
+                Check(handedFallback.Text=="22% Paseo OpenCode 토큰 오버레이 · python" && handedFallback.Host==CpuTop.PaseoLauncher && handedFallback.Launcher?.Word=="OpenCode" && handedFallback.Named && handedFallback.ClaudeName
+                    && handedTitled.Text=="22% Paseo OpenCode 오픈코드 에이전트 · python" && !handedTitled.ClaudeName,
+                    $"CPU line: Paseo non-Claude agent sets Claude badge only when falling back to a Claude session title ({handedFallback.Text})");
+                // Node-based Paseo daemon (explorer -> node daemon -> node agent A/B -> python): AttachPaseoAgents splits sibling agents.
+                var nodeDaemon=new List<CpuTop.Proc>
+                {
+                    P(100,4,"explorer.exe",0),
+                    P(200,100,"node.exe",5),
+                    P(300,200,"node.exe",2),
+                    P(310,300,"python.exe",150),
+                    P(400,200,"node.exe",2),
+                    P(410,400,"python.exe",120),
+                };
+                var nodeEnv=new Dictionary<int,string>{[300]=paseoIdA,[310]=paseoIdA,[400]=idB,[410]=idB};
+                CpuTop.AttachPaseoAgents(nodeDaemon,pid=>nodeEnv.TryGetValue(pid,out var v)?v:"");
+                var nodeRows=CpuTop.Lines(nodeDaemon,1000,Title,2,paseoAgentOf:Info);
+                Check(nodeDaemon[2].PaseoAgent==paseoIdA && nodeDaemon[3].PaseoAgent is null && nodeDaemon[4].PaseoAgent==idB && nodeDaemon[5].PaseoAgent is null
+                    && nodeRows.Select(r=>r.Text).SequenceEqual(new[]{"15% Paseo Antigravity Track 3·4·5 LOSO · python","12% Paseo Antigravity Track 1·2 소형 · python"})
+                    && nodeRows[0].Host==CpuTop.PaseoLauncher && nodeRows[1].Host==CpuTop.PaseoLauncher,
+                    $"CPU line: Node-based Paseo daemon splits sibling node agents by PASEO_AGENT_ID ({string.Join(" | ",nodeRows.Select(r=>r.Text))})");
+                // Fallback without PASEO_AGENT_ID: child agents under Paseo still split from Paseo and each other.
+                var noEnv=new[]{P(100,4,"explorer.exe",0),P(110,100,"Paseo.exe",50),P(112,110,"Paseo.exe",10),
+                    P(200,112,"agy.exe",5),P(201,200,"python.exe",275),P(300,112,"agy.exe",5),P(301,300,"python.exe",195)};
+                var noEnvRows=CpuTop.Lines(noEnv,1000,Title,3);
+                Check(noEnvRows.Select(r=>r.Text).SequenceEqual(new[]{"28% Paseo Antigravity python","20% Paseo Antigravity python","6% Paseo · 앱"})
+                    && noEnvRows[0].Host==CpuTop.PaseoLauncher && noEnvRows[0].Launcher?.Word=="Antigravity" && !noEnvRows[0].Named,
+                    $"CPU line: child launchers under Paseo split cleanly even without PASEO_AGENT_ID ({string.Join(" | ",noEnvRows.Select(r=>r.Text))})");
+                // Orphaned Paseo worker: skipped by Orphans, recovers provider + title when known, else Paseo + short id.
+                var orphanPaseo=new[]{P(700,8456,"python.exe",200,paseoAgent:paseoIdA)};
+                var orphanKnown=CpuTop.Lines(orphanPaseo,1000,Title,1,paseoAgentOf:Info)[0];
+                var orphanUnknown=CpuTop.Lines(orphanPaseo,1000,Title,1,paseoAgentOf:_=>null)[0];
+                Check(CpuTop.Orphans(orphanPaseo).Count==0
+                    && orphanKnown.Text=="20% Paseo Antigravity Track 3·4·5 LOSO · python" && orphanKnown.Host==CpuTop.PaseoLauncher && orphanKnown.Launcher?.Word=="Antigravity" && orphanKnown.Named
+                    && orphanUnknown.Text=="20% Paseo aaaaaaaa · python" && orphanUnknown.Host is null && orphanUnknown.Launcher==CpuTop.PaseoLauncher && orphanUnknown.Named,
+                    $"CPU line: orphaned Paseo worker recovers provider/title or falls back to Paseo + short id ({orphanKnown.Text} | {orphanUnknown.Text})");
+                // User shell in Paseo's terminal (no PASEO_AGENT_ID, no agent launcher): stays Paseo python.
+                var paseoTerm=new[]{P(100,4,"explorer.exe",0),P(110,100,"Paseo.exe",1),P(115,110,"pwsh.exe",0),P(116,115,"python.exe",150)};
+                var termRow=CpuTop.Lines(paseoTerm,1000,Title,1)[0];
+                Check(termRow.Text=="15% Paseo python" && termRow.Host is null && termRow.Launcher==CpuTop.PaseoLauncher && !termRow.Named,
+                    $"CPU line: Paseo terminal shell without agent stays Paseo python ({termRow.Text})");
             }
             System.Diagnostics.Process? Child(string? session)
             {
@@ -525,7 +636,7 @@ internal static class AutoCapsuleChecks
             var first=live.Sample();
             var spin=System.Diagnostics.Stopwatch.StartNew(); while(spin.ElapsedMilliseconds<300) { }
             var second=live.Sample();
-            Check(first is null && second is { } read && System.Text.RegularExpressions.Regex.IsMatch(read,@"^\S.* \d+%( · .+)?$"),
+            Check(first is null && second is { } read && System.Text.RegularExpressions.Regex.IsMatch(read,@"^\d+% \S.*?( · .+)?$"),
                 $"CPU line: a live reading from Windows ({second})");
         }
         Check(CpuUsage.Between((100,1000),(150,1100))==0.5 && CpuUsage.Between((100,1000),(100,1000)) is null
@@ -552,6 +663,53 @@ internal static class AutoCapsuleChecks
             var next=started.Elapsed.TotalMilliseconds;
             Check(reading is null || (reading.Value.Temp is > 0 and < 120 && reading.Value.Fan is null or >= 0 && again is not null),
                 $"GPU meter: a live reading from the card's driver, or none without NVIDIA ({(reading is {} r?$"fan {r.Fan}% {r.Temp}°C":"none")}; first {first:0} ms, next {next:0.0} ms)");
+        }
+        // Hardware spec captions under the three meter bars (Draft A parity with macOS MeterHardware).
+        Check(MeterHardware.CpuShortName(null) is null && MeterHardware.CpuShortName("") is null
+            && MeterHardware.CpuShortName("   \n\t ") is null && MeterHardware.CpuShortName("\0 \0") is null
+            && MeterHardware.CpuShortName("CPU @ 3.00GHz") is null
+            && MeterHardware.CpuShortName("Apple M6")=="M6" && MeterHardware.CpuShortName("Apple M4 Pro")=="M4 Pro"
+            && MeterHardware.CpuShortName("Apple M3 Max")=="M3 Max" && MeterHardware.CpuShortName("Apple M2 Ultra")=="M2 Ultra"
+            && MeterHardware.CpuShortName("  apple M1  ")=="M1"
+            && MeterHardware.CpuShortName("Intel(R) Core(TM) i7-13700K CPU @ 3.40GHz")=="i7-13700K"
+            && MeterHardware.CpuShortName("Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz")=="i9-9980HK"
+            && MeterHardware.CpuShortName("Intel(R) Core(TM) Ultra 9 285K")=="Ultra 9"
+            && MeterHardware.CpuShortName("Intel(R) Core(TM) Ultra 7 155H CPU @ 1.40GHz")=="Ultra 7"
+            && MeterHardware.CpuShortName("AMD Ryzen 9 9950X 16-Core Processor")=="9950X"
+            && MeterHardware.CpuShortName("AMD Ryzen 7 7800X3D 8-Core Processor")=="7800X3D"
+            && MeterHardware.CpuShortName("AMD Ryzen 5 7600X 6-Core Processor")=="7600X"
+            && MeterHardware.CpuShortName("AMD Ryzen 5 7530U with Radeon Graphics")=="7530U"
+            && MeterHardware.CpuShortName("AMD Ryzen 7 PRO 7840U w/ Radeon 780M Graphics")=="7840U"
+            && MeterHardware.CpuShortName("AMD Ryzen Threadripper PRO 7995WX")=="7995WX"
+            && MeterHardware.CpuShortName("AMD Ryzen AI 9 HX 370 w/ Radeon 890M")=="HX 370"
+            && MeterHardware.CpuShortName("AMD Ryzen AI 9 HX PRO 375 w/ Radeon 890M")=="HX 375"
+            && MeterHardware.CpuShortName("AMD Ryzen AI Max+ PRO 395")=="395"
+            && MeterHardware.CpuShortName("AMD Ryzen AI 7 PRO 360")=="360"
+            && MeterHardware.CpuShortName("Qualcomm Snapdragon X Elite 12-Core Processor @ 3.80GHz")=="Qualcomm Snapdragon X Elite"
+            && MeterHardware.CpuShortName("Custom(R) Chip(TM) 4-Core CPU @ 2.00GHz")=="Custom Chip",
+            "MeterHardware.CpuShortName: Apple Silicon, Intel Core Ultra / i-series, AMD Ryzen / Ryzen PRO / Ryzen AI, and fallback");
+        // Manual placement near the top edge keeps the meter row and CPU top lines inside the working area.
+        {
+            var host=Host(144,4000);
+            var manualTop=OverlayLayoutCalculator.Calculate(new(host,AnchorMode.Auto,false,0,false,
+                ManualCapsuleCenter:new Point(host.WorkingArea.Right-300,host.WorkingArea.Top),
+                Presentation:TurnPresentation.Create(Live(0.4)) with { RingNote="Opus 5.5\n1M", CpuMeter=true }));
+            Check(manualTop.FullTopRow && manualTop.WindowBounds.Top>=host.WorkingArea.Top,
+                $"manual placement: meter row and CPU top lines stay inside working area top ({manualTop.WindowBounds} vs {host.WorkingArea})");
+        }
+        Check(MeterHardware.RamCapacityLabel(0) is null && MeterHardware.RamCapacityLabel(100_000_000UL) is null
+            && MeterHardware.RamCapacityLabel(17_179_869_184UL)=="16GB" && MeterHardware.RamCapacityLabel(34_359_738_368UL)=="32GB"
+            && MeterHardware.RamCapacityLabel(137_438_953_472UL)=="128GB" && MeterHardware.RamCapacityLabel(1_099_511_627_776UL)=="1TB"
+            && MeterHardware.RamCapacityLabel(1_649_267_441_664UL)=="1536GB" && MeterHardware.RamCapacityLabel(2_199_023_255_552UL)=="2TB",
+            "MeterHardware.RamCapacityLabel: rounds to GB and formats exact TB multiples");
+        {
+            var hwLabels=MeterHardware.Labels;
+            Check(hwLabels.Length==3
+                && hwLabels[0]==(MeterHardware.CpuShortName(MeterHardware.ReadCpuBrand()) ?? "CPU")
+                && hwLabels[1]==(MeterHardware.RamCapacityLabel(MeterHardware.ReadTotalMemoryBytes()) ?? "RAM")
+                && hwLabels[2]=="GPU"
+                && !string.IsNullOrWhiteSpace(hwLabels[0]) && !string.IsNullOrWhiteSpace(hwLabels[1]),
+                $"MeterHardware.Labels: three non-empty captions ({string.Join(", ",hwLabels)})");
         }
         // The ring switched off in the settings: the capsule as before the ring (drawn for review).
         using(var offForm=new TokenStripForm())
@@ -937,11 +1095,14 @@ internal static class AutoCapsuleChecks
                 form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height));
                 // The week's section, twice as large.
                 var panel=form.CurrentLayout!.PanelBounds;
-                var crop=new Rectangle(panel.X,panel.Bottom-(int)(panel.Height*0.52),panel.Width,(int)(panel.Height*0.52));
-                using var part=bitmap.Clone(crop,bitmap.PixelFormat);
-                using var big=new Bitmap(crop.Width*2,crop.Height*2);
-                using(var g=Graphics.FromImage(big)){ g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor; g.DrawImage(part,0,0,big.Width,big.Height); }
-                big.Save(Path.Combine(directory,$"week-{account}-{(kind==OverlayThemeKind.Light?"light":"dark")}.png"));
+                var crop=Rectangle.Intersect(new Rectangle(panel.X,panel.Bottom-(int)(panel.Height*0.52),panel.Width,(int)(panel.Height*0.52)),new Rectangle(0,0,bitmap.Width,bitmap.Height));
+                if(crop.Width>0 && crop.Height>0)
+                {
+                    using var part=bitmap.Clone(crop,bitmap.PixelFormat);
+                    using var big=new Bitmap(crop.Width*2,crop.Height*2);
+                    using(var g=Graphics.FromImage(big)){ g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor; g.DrawImage(part,0,0,big.Width,big.Height); }
+                    big.Save(Path.Combine(directory,$"week-{account}-{(kind==OverlayThemeKind.Light?"light":"dark")}.png"));
+                }
             }
             // Draft: the week while another account is in use: under its name, or the line saying its week is not known yet.
             foreach(var (kind,name,body) in new[]{
@@ -962,8 +1123,12 @@ internal static class AutoCapsuleChecks
                     Presentation:listed,CompactPanel:true)));
                 using var bitmap=new Bitmap(form.Width,form.Height);
                 form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height));
-                using var part=bitmap.Clone(form.CurrentLayout!.PanelBounds.ToRectangle(),bitmap.PixelFormat);
-                part.Save(Path.Combine(directory,$"{name}.png"));
+                var crop=Rectangle.Intersect(form.CurrentLayout!.PanelBounds.ToRectangle(),new Rectangle(0,0,bitmap.Width,bitmap.Height));
+                if(crop.Width>0 && crop.Height>0)
+                {
+                    using var part=bitmap.Clone(crop,bitmap.PixelFormat);
+                    part.Save(Path.Combine(directory,$"{name}.png"));
+                }
             }
             {
                 var named=claude with { HistoryFooter=WeeklySplit.Named("동생","이번주 31(토)~ · 나 5% · 다른 곳 20% · 계정 25%") };
@@ -995,8 +1160,12 @@ internal static class AutoCapsuleChecks
                 using var bitmap=new Bitmap(form.Width,form.Height);
                 form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height));
                 var panel=form.CurrentLayout!.PanelBounds;
-                using var part=bitmap.Clone(panel.ToRectangle(),bitmap.PixelFormat);
-                part.Save(Path.Combine(directory,$"{name}.png"));
+                var crop=Rectangle.Intersect(panel.ToRectangle(),new Rectangle(0,0,bitmap.Width,bitmap.Height));
+                if(crop.Width>0 && crop.Height>0)
+                {
+                    using var part=bitmap.Clone(crop,bitmap.PixelFormat);
+                    part.Save(Path.Combine(directory,$"{name}.png"));
+                }
                 // The line is the panel's last row: a click on its text opens the sign-in, one on the bar above does not.
                 var logins=0;
                 form.LoginClicked+=(_,_)=>logins++;
@@ -1105,8 +1274,13 @@ internal static class AutoCapsuleChecks
             var waitOn=waitOff with { CpuMeter=true };
             var offLayout=OverlayLayoutCalculator.Calculate(new(Host(144,4000),AnchorMode.InsideTopRight,false,0,false,Presentation:waitOff));
             var onLayout=OverlayLayoutCalculator.Calculate(new(Host(144,4000),AnchorMode.InsideTopRight,false,0,false,Presentation:waitOn));
+            var (waitDisc,waitMargin)=AutoCapsule.RingSize(144,onLayout.ScalePercent);
+            var waitBaseGap=Math.Max(2,OverlayRenderMetrics.Create(144,onLayout.ScalePercent).MetricGap/2);
+            var waitRightMargin=AutoCapsule.MeterRightMargin(waitMargin,0,0,144,onLayout.ScalePercent);
             Check(!offLayout.FullTopRow && offLayout.RingModuleBounds.IsEmpty
                 && onLayout.FullTopRow && !onLayout.RamBarBounds.IsEmpty && !onLayout.PageBarBounds.IsEmpty && onLayout.RingBounds.IsEmpty
+                && onLayout.RingModuleBounds.Height==AutoCapsule.MeterRowHeight(waitDisc,waitMargin,144,onLayout.ScalePercent,waitBaseGap)
+                && onLayout.CapsuleBounds.Right-onLayout.PageBarBounds.Right>=waitRightMargin
                 && !onLayout.TopLineBounds.IsEmpty && onLayout.CapsuleBounds.Right==offLayout.CapsuleBounds.Right
                 && onLayout.CapsuleBounds.Width>=offLayout.CapsuleBounds.Width,
                 $"waiting: with the meters on, all three and the CPU line stand over the status capsule, no ring; off, nothing ({onLayout.CapsuleBounds} {onLayout.PageBarBounds})");
@@ -1118,7 +1292,7 @@ internal static class AutoCapsuleChecks
                 form.ApplyTheme(OverlayThemePalette.For(kind));
                 form.ApplyLayout(onLayout);
                 form.SetMeters(0.43,0.62,new GpuReading(55,62));
-                form.SetTopLines([new CpuTop.TopRow("Claude python 6% · 토큰 오버레이",null,CpuTop.LogoFile("Claude"))]);
+                form.SetTopLines([new CpuTop.TopRow("6% Claude 토큰 오버레이 · python",null,CpuTop.LogoFile("Claude"))]);
                 using var bitmap=new Bitmap(form.Width,form.Height);
                 form.DrawToBitmap(bitmap,new Rectangle(0,0,form.Width,form.Height));
                 bitmap.Save(Path.Combine(directory,$"waiting-meters-{(kind==OverlayThemeKind.Light?"light":"dark")}.png"));

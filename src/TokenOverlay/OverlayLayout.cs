@@ -214,19 +214,25 @@ internal static class OverlayLayoutCalculator
         var metrics = OverlayRenderMetrics.Create(result.Dpi, result.ScalePercent);
         var (diameter, margin) = AutoCapsule.RingSize(result.Dpi, result.ScalePercent);
         // A small gap between the ring and the row under it.
-        var rise = diameter + Math.Max(2, metrics.MetricGap / 2);
+        var baseGap = Math.Max(2, metrics.MetricGap / 2);
         var capsule = result.CapsuleBounds;
         var ring = presentation.ContextFill is null || !string.IsNullOrWhiteSpace(presentation.StatusText) ? 0 : diameter;
         // The ring's lines left of the ring, when the capsule is wide enough for both.
         var note = ring == 0 ? 0 : AutoCapsule.RingNoteWidth(result.Dpi, result.ScalePercent, presentation.RingNote);
         if (note + ring > capsule.Width) note = 0;
-        // The meters at the left end (CPU, memory, page file); the last goes first when the row is too narrow.
-        System.Drawing.Rectangle[] Bars(int noteWidth) => presentation.CpuMeter
-            ? AutoCapsule.MeterBars(diameter, margin, metrics.CapsuleRadius, result.Dpi, result.ScalePercent, capsule.Width - noteWidth - ring) : [];
+        // The meters at the left end (CPU, memory, GPU); the last goes first when the row is too narrow.
+        System.Drawing.Rectangle[] Bars(int noteWidth)
+        {
+            if (!presentation.CpuMeter) return [];
+            var extraRight = AutoCapsule.MeterRightMargin(margin, noteWidth, ring, result.Dpi, result.ScalePercent) - 2 * margin;
+            return AutoCapsule.MeterBars(diameter, margin, metrics.CapsuleRadius, result.Dpi, result.ScalePercent,
+                capsule.Width - noteWidth - ring - extraRight);
+        }
         int Shown(System.Drawing.Rectangle[] row, int noteWidth)
         {
+            var right = AutoCapsule.MeterRightMargin(margin, noteWidth, ring, result.Dpi, result.ScalePercent);
             var count = row.Length;
-            while (count > 0 && row[count - 1].Right + 2 * margin + noteWidth + ring > capsule.Width) count--;
+            while (count > 0 && row[count - 1].Right + right + noteWidth + ring > capsule.Width) count--;
             return count;
         }
         var bars = Bars(note);
@@ -249,7 +255,8 @@ internal static class OverlayLayoutCalculator
         {
             note = Math.Min(full, broken);
             var least = AutoCapsule.MeterBars(diameter, margin, metrics.CapsuleRadius, result.Dpi, result.ScalePercent, 0);
-            var wider = least[^1].Right + 2 * margin + note + ring - capsule.Width;
+            var right = AutoCapsule.MeterRightMargin(margin, note, ring, result.Dpi, result.ScalePercent);
+            var wider = least[^1].Right + right + note + ring - capsule.Width;
             if (wider > 0)
             {
                 window = window with { X = window.X - wider, Width = window.Width + wider };
@@ -260,8 +267,21 @@ internal static class OverlayLayoutCalculator
         }
         if (shown == 0 && ring == 0) return result;
         // The CPU line over the meters' row; the row and all under it move down by it.
-        var line = shown > 0 ? AutoCapsule.TopLineHeight(result.Dpi, result.ScalePercent) : 0;
-        rise += line;
+        int line, rise, rowHeight, ringY;
+        if (shown > 0)
+        {
+            rowHeight = AutoCapsule.MeterRowHeight(diameter, margin, result.Dpi, result.ScalePercent, baseGap);
+            line = AutoCapsule.TopLineHeight(result.Dpi, result.ScalePercent);
+            rise = rowHeight + line;
+            ringY = capsule.Y + line + (rowHeight - diameter) / 2;
+        }
+        else
+        {
+            rowHeight = diameter;
+            line = 0;
+            rise = diameter + baseGap;
+            ringY = capsule.Y;
+        }
         var top = capsule.Y + line;
         IntRect Bar(int i) => i < shown ? new(capsule.X + bars[i].X, top + bars[i].Y, bars[i].Width, bars[i].Height) : default;
         return result with
@@ -270,10 +290,10 @@ internal static class OverlayLayoutCalculator
             CapsuleBounds = capsule with { Y = capsule.Y + rise },
             // Flush with the capsule's right edge, so the two read as one right-aligned column; with the meter the
             // module is as wide as the capsule.
-            RingModuleBounds = shown > 0 ? new IntRect(capsule.X, top, capsule.Width, diameter)
+            RingModuleBounds = shown > 0 ? new IntRect(capsule.X, top, capsule.Width, rowHeight)
                 : new IntRect(capsule.Right - diameter - note, top, note + diameter, diameter),
-            RingBounds = ring == 0 ? default : new IntRect(capsule.Right - diameter, top, diameter, diameter),
-            RingNoteBounds = note == 0 ? default : new IntRect(capsule.Right - diameter - note, top, note, diameter),
+            RingBounds = ring == 0 ? default : new IntRect(capsule.Right - diameter, ringY, diameter, diameter),
+            RingNoteBounds = note == 0 ? default : new IntRect(capsule.Right - diameter - note, ringY, note, diameter),
             CpuBarBounds = Bar(0), RamBarBounds = Bar(1), PageBarBounds = Bar(2),
             TopLineBounds = line == 0 ? default : new IntRect(capsule.X, capsule.Y, capsule.Width, line),
         };
@@ -299,6 +319,16 @@ internal static class OverlayLayoutCalculator
             : CalculateLegacy(BelowRing(request));
     }
 
+    // Height added above the capsule when the top row (context ring and/or CPU meter) is shown.
+    private static int TopRowRise(uint dpi, int scale, OverlayPresentation p)
+    {
+        var (disc, margin) = AutoCapsule.RingSize(dpi, scale);
+        var baseGap = Math.Max(2, OverlayRenderMetrics.Create(dpi, scale).MetricGap / 2);
+        return p.CpuMeter
+            ? AutoCapsule.MeterRowHeight(disc, margin, dpi, scale, baseGap) + AutoCapsule.TopLineHeight(dpi, scale)
+            : disc + baseGap;
+    }
+
     // At the top right the ring would stand above the window's top edge: the window's top is taken as lower by the
     // ring's height, so the ring sits where the capsule would and the capsule under it, open or not.
     private static OverlayLayoutRequest BelowRing(OverlayLayoutRequest request)
@@ -306,8 +336,7 @@ internal static class OverlayLayoutCalculator
         if (request.AnchorMode != AnchorMode.InsideTopRight || request.Presentation is not { } p || !HasTopRow(p)) return request;
         var host = request.HostWindow;
         var scale = ManualAttachmentRules.SanitizeScale(request.ScalePercent);
-        var rise = AutoCapsule.RingSize(host.Dpi, scale).Disc + Math.Max(2, OverlayRenderMetrics.Create(host.Dpi, scale).MetricGap / 2)
-            + (p.CpuMeter ? AutoCapsule.TopLineHeight(host.Dpi, scale) : 0);
+        var rise = TopRowRise(host.Dpi, scale, p);
         IntRect Lower(IntRect r) => r.IsEmpty ? r : new(r.X, r.Y + rise, r.Width, Math.Max(1, r.Height - rise));
         return request with { HostWindow = host with { WindowBounds = Lower(host.WindowBounds), ExtendedFrameBounds = Lower(host.ExtendedFrameBounds) } };
     }
@@ -364,6 +393,10 @@ internal static class OverlayLayoutCalculator
             return Hidden(host.Dpi, ExpansionDirection.Down, scalePercent);
         }
 
+        var topRise = !request.RequestExpanded && request.Presentation is { } presented && HasTopRow(presented)
+            ? TopRowRise(host.Dpi, scalePercent, presented)
+            : 0;
+        var minTop = collapsedSize.Height + topRise <= workingArea.Height ? workingArea.Top + topRise : workingArea.Top;
         var center = request.ManualCapsuleCenter!.Value;
         var capsuleScreen = new IntRect(
             Clamp(
@@ -372,7 +405,7 @@ internal static class OverlayLayoutCalculator
                 workingArea.Right - collapsedSize.Width),
             Clamp(
                 center.Y - (collapsedSize.Height / 2),
-                workingArea.Top,
+                minTop,
                 workingArea.Bottom - collapsedSize.Height),
             collapsedSize.Width,
             collapsedSize.Height);

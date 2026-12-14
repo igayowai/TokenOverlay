@@ -27,9 +27,9 @@ internal static class DeepSeekEvents
         {
             using var doc = JsonDocument.Parse(line);
             var e = doc.RootElement;
-            if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("time", out var t) || !t.TryGetInt64(out var time)) return null;
+            if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("time", out var t) || t.ValueKind != JsonValueKind.Number || !t.TryGetInt64(out var time) || !DeepSeekRateSource.TryFromUnixTimeMilliseconds(time, out _)) return null;
             var data = e.TryGetProperty("data", out var d) && d.ValueKind == JsonValueKind.Object ? d : default;
-            switch (e.TryGetProperty("type", out var type) ? type.GetString() : null)
+            switch (e.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String ? type.GetString() : null)
             {
                 case "turn/start":
                     stepStart = null;
@@ -38,13 +38,13 @@ internal static class DeepSeekEvents
                     stepStart = time;
                     return null;
                 case "request/context":
-                    if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("contextWindow", out var w) && w.TryGetInt64(out var size) && size > 0)
+                    if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("contextWindow", out var w) && w.ValueKind == JsonValueKind.Number && w.TryGetInt64(out var size) && size > 0)
                         window = size;
                     return null;
                 case "turn/end":
                     stepStart = null;
                     var kind = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("reason", out var reason)
-                        && reason.ValueKind == JsonValueKind.Object && reason.TryGetProperty("kind", out var k) ? k.GetString() : null;
+                        && reason.ValueKind == JsonValueKind.Object && reason.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String ? k.GetString() : null;
                     // DSH ends a turn completed, aborted (stopped by the user), or legacy; anything naming a failure is 오류.
                     var outcome = kind == "aborted" ? "interrupted"
                         : kind is not null && (kind.Contains("fail", StringComparison.OrdinalIgnoreCase) || kind.Contains("error", StringComparison.OrdinalIgnoreCase))
@@ -72,12 +72,12 @@ internal static class DeepSeekEvents
                         input, output, 0, read, write, provider, model, null, time);
             }
         }
-        catch (JsonException) { }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { }
         return null;
     }
 
     private static long Number(JsonElement o, string name) =>
-        o.TryGetProperty(name, out var v) && v.TryGetInt64(out var n) && n > 0 ? n : 0;
+        o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) && n > 0 ? n : 0;
 
     // A message's first token, as DSH times it (its isTokenDelta): the first piece carrying text, reasoning or a tool
     // call's name or arguments. The log folds runs of them into reasoning-, text- and tool-call-chunks, each with the
@@ -85,19 +85,19 @@ internal static class DeepSeekEvents
     // carry no token. Summed over a chat this gives DSH's own decodeMs to the millisecond (three chats, 2026-11-16).
     internal static long? FirstPiece(JsonElement data)
     {
-        if (!data.TryGetProperty("stream", out var stream) || stream.ValueKind != JsonValueKind.Array) return null;
+        if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("stream", out var stream) || stream.ValueKind != JsonValueKind.Array) return null;
         long? first = null;
         foreach (var piece in stream.EnumerateArray())
         {
-            if (piece.ValueKind != JsonValueKind.Object || !piece.TryGetProperty("type", out var kind)) continue;
+            if (piece.ValueKind != JsonValueKind.Object || !piece.TryGetProperty("type", out var kind) || kind.ValueKind != JsonValueKind.String) continue;
             long? at = null;
             switch (kind.GetString())
             {
                 case "reasoning-chunks" or "text-chunks" or "tool-call-chunks":
-                    if (piece.TryGetProperty("time0", out var t0) && t0.TryGetInt64(out var start)) at = start;
+                    if (piece.TryGetProperty("time0", out var t0) && t0.ValueKind == JsonValueKind.Number && t0.TryGetInt64(out var start)) at = start;
                     break;
                 case "chunk" when piece.TryGetProperty("chunk", out var chunk) && chunk.ValueKind == JsonValueKind.Object
-                        && IsToken(chunk) && piece.TryGetProperty("time", out var t) && t.TryGetInt64(out var time):
+                        && IsToken(chunk) && piece.TryGetProperty("time", out var t) && t.ValueKind == JsonValueKind.Number && t.TryGetInt64(out var time):
                     at = time;
                     break;
             }
@@ -109,8 +109,8 @@ internal static class DeepSeekEvents
     private static bool IsToken(JsonElement chunk)
     {
         static bool Filled(JsonElement o, string name) =>
-            o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 };
-        return (chunk.TryGetProperty("type", out var type) ? type.GetString() : null) switch
+            o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 };
+        return (chunk.ValueKind == JsonValueKind.Object && chunk.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String ? type.GetString() : null) switch
         {
             "text-delta" or "reasoning-delta" => Filled(chunk, "text"),
             "tool-call-delta" => Filled(chunk, "argumentsDelta") || chunk.TryGetProperty("name", out _),
@@ -303,14 +303,17 @@ internal sealed class DeepSeekSessionSource
                 file.Position = _consumed;
                 var fresh = new byte[file.Length - _consumed];
                 file.ReadExactly(fresh);
-                var ends = DeepSeekEvents.FrameEnds(fresh);
-                if (ends.Count > 0)
+                var start = 0;
+                var decoded = 0;
+                foreach (var end in DeepSeekEvents.FrameEnds(fresh))
                 {
-                    var whole = ends[^1];
-                    foreach (var line in DeepSeekRateSource.Lines(fresh[..whole]))
+                    if (!TryDecodeFrame(fresh[start..end], out var frameLines)) break;
+                    foreach (var line in frameLines)
                         if (DeepSeekEvents.Row(line, ++_lines, ref _stepStart, ref _window) is { } row) _rows.Add(row);
-                    _consumed += whole;
+                    start = end;
+                    decoded = end;
                 }
+                _consumed += decoded;
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return (null, null, "DSH 기록 읽기 대기"); }
@@ -329,6 +332,28 @@ internal sealed class DeepSeekSessionSource
             RingNote = point > 0 ? ContextUsage.Note(model, point) : null
         };
         return (id, _snapshot, null);
+    }
+
+    // Decodes one complete zstd frame; returns false on decode failure so _consumed never skips past a corrupt frame.
+    private static bool TryDecodeFrame(byte[] frame, out List<string> lines)
+    {
+        lines = [];
+        if (frame.Length >= 4 && (BitConverter.ToUInt32(frame, 0) & 0xFFFFFFF0) == 0x184D2A50)
+            return true;
+        try
+        {
+            using var input = new MemoryStream(frame, writable: false);
+            using var stream = new ZstdSharp.DecompressionStream(input);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            while (reader.ReadLine() is { } line)
+                lines.Add(line);
+            return true;
+        }
+        catch (Exception e) when (e is ZstdSharp.ZstdException or IOException or InvalidDataException)
+        {
+            lines.Clear();
+            return false;
+        }
     }
 
     // Sessions whose projection cache carries this title; a cache file is parsed again only when it changed.
@@ -366,7 +391,7 @@ internal sealed class DeepSeekSessionSource
                 && rows.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.Object
                 && title.TryGetProperty("val", out var val) && val.ValueKind == JsonValueKind.String ? val.GetString() : null;
         }
-        catch (JsonException) { return null; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
     }
 
     // sessions/<workspace>/<id>/session.v4.jsonl.zstd, in whichever workspace folder holds it.

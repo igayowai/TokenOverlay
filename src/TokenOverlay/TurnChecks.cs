@@ -1,4 +1,5 @@
-﻿using System.Text;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 
 namespace TokenOverlay;
@@ -469,6 +470,17 @@ internal static class TurnChecks
             "the report hides the PC user name also where a log wrote the path with doubled backslashes");
         using (var work = new TokenLogMonitor(sessions) { PreferredThreadId = threadW })
             Check(work.Poll() is { TotalTokens: 444, ThreadId: threadW }, "a desktop build that names itself codex_work_desktop is read too");
+        const string threadSub = "01a0b8a7-0000-7000-8000-00000000000e";
+        File.WriteAllText(Path.Combine(sessions, $"rollout-2026-09-19T23-20-00-{threadSub}.jsonl"),
+            JsonSerializer.Serialize(new { type = "session_meta", payload = new { id = threadSub, originator = "codex_cli_rs",
+                source = new { subagent = new { thread_spawn = new { parent = threadA } } } } }) + "\n" + Counted(555) + "\n");
+        using (var anyCli = new TokenLogMonitor(sessions) { AnyApp = true, PreferredThreadId = threadC })
+        using (var anySub = new TokenLogMonitor(sessions) { AnyApp = true, PreferredThreadId = threadSub })
+        using (var desktopSub = new TokenLogMonitor(sessions) { PreferredThreadId = threadSub })
+            Check(anyCli.Poll() is { TotalTokens: 333, ThreadId: threadC }
+                && anySub.Poll() is { TotalTokens: 555, ThreadId: threadSub }
+                && desktopSub.Poll() is null,
+                "AnyApp accepts CLI and object-source subagent sessions while desktop-only still rejects them");
         var titles = new Dictionary<string,string> { ["visible"] = "Visible chat", ["background"] = "Other subscribed chat" };
         Check(ThreadTitleReader.MatchUniqueTitle(titles, "Visible chat") == "visible", "visible title wins over background subscription order");
         Check(ThreadTitleReader.MatchUniqueTitle(titles, "Unknown chat") is null, "unknown visible title never substitutes another chat");
@@ -602,6 +614,12 @@ internal static class TurnChecks
             && CodexUsageApi.IsAnswer("""{"id":1,"result":{}}""") && !CodexUsageApi.IsAnswer("""{"method":"account/updated","params":{"id":1}}""")
             && !CodexUsageApi.IsAnswer("""{"id":0,"result":{}}"""),
             "Codex usage answer: weekly percent and reset read; an error is reported; notifications are not the answer");
+        Check(CodexUsageApi.Parse("""{"id":1,"error":null,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":36.4,"windowDurationMins":10080.0,"resetsAt":1792649651.0}}}}""")
+                == (36, 1792649651000L, null)
+            && CodexUsageApi.Parse("[]") == (null, null, null)
+            && CodexUsageApi.Parse("""{"id":1,"error":"oops"}""") is { Percent: null, Problem: "Codex 거절: 알 수 없음" }
+            && CodexUsageApi.ParseCredits("[]") is null,
+            "Codex usage answer: null error, floating-point window/reset, and non-object roots handled safely");
         var dropped = CodexWeeklyMath.Week([
             new(600 * M, 40, resetB),
             new(700 * M, 2, resetB, Local: false),   // reset for everyone, same week end reported: a new week from here
@@ -672,6 +690,82 @@ internal static class TurnChecks
         Check(apiCalls == 2 && reloaded.ApiSamples.Count == 2 && reloaded.ApiStatus == "Codex 앱이 꺼져 있음"
             && reloaded.Footer?.Contains("계정 17%") == true,
             "Codex weekly: asked every ten minutes while this PC is quiet, kept across a restart, and counted in the week");
+        // Archive move idempotency, same-millisecond cross-file merge + DriveShare update, WorkedRecently, and in-flight reset race.
+        var mergeRoot = Path.Combine(weeklyRoot, "merge-sessions");
+        var mergeSessions = Path.Combine(mergeRoot, "sessions");
+        var mergeArchived = Path.Combine(mergeRoot, "archived_sessions");
+        var mergeShareDir = Path.Combine(mergeRoot, "share");
+        Directory.CreateDirectory(mergeSessions);
+        Directory.CreateDirectory(mergeArchived);
+        Directory.CreateDirectory(mergeShareDir);
+        var sameAt = realNow.AddMinutes(-30);
+        var mergeFileA = Path.Combine(mergeSessions, "rollout-merge-a.jsonl");
+        File.WriteAllText(mergeFileA, Spent(sameAt, 20, 100) + "\n");
+        File.SetLastWriteTimeUtc(mergeFileA, realNow.AddMinutes(-20).UtcDateTime);
+        var mergeDrive = new DriveShare(mergeShareDir, "pc-merge001", "PC1");
+        var mergeCalls = 0;
+        var mergeMon = new CodexWeeklyMonitor([mergeSessions, mergeArchived], () => mergeDrive, _ => { mergeCalls++; return new UsageApiResult(25, "정상", ResetMs: resetSeconds * 1000); });
+        mergeMon.Update(realNow);
+        var archivedFileA = Path.Combine(mergeArchived, "rollout-merge-a.jsonl");
+        File.Move(mergeFileA, archivedFileA);
+        File.SetLastWriteTimeUtc(archivedFileA, realNow.AddMinutes(-20).UtcDateTime);
+        mergeMon.Update(realNow);
+        Check(mergeMon.Samples.Count == 1 && mergeMon.Samples[0].Percent == 20 && Math.Abs(mergeMon.Samples[0].Weight - 100) < 0.01,
+            "Codex weekly: moving a rollout to archived_sessions does not double-count weight on rescan");
+        var mergeFileB = Path.Combine(mergeSessions, "rollout-merge-b.jsonl");
+        File.WriteAllText(mergeFileB, Spent(sameAt, 25, 300) + "\n");
+        File.SetLastWriteTimeUtc(mergeFileB, realNow.AddMinutes(-20).UtcDateTime);
+        mergeMon.Update(realNow);
+        var sharedMergeFile = Path.Combine(mergeShareDir, "pc-merge001.codex.json");
+        var sharedMergeJson = File.Exists(sharedMergeFile) ? File.ReadAllText(sharedMergeFile) : "";
+        Check(mergeMon.Samples.Count == 1 && mergeMon.Samples[0].Percent == 25 && Math.Abs(mergeMon.Samples[0].Weight - 400) < 0.01
+            && sharedMergeJson.Contains(",25,") && sharedMergeJson.Contains(",400]]"),
+            "Codex weekly: distinct rollouts at the same millisecond merge max percent and summed weight and refresh pc-*.codex.json");
+        File.SetLastWriteTimeUtc(mergeFileB, realNow.AddHours(1).UtcDateTime);
+        Check(!CodexWeeklyMonitor.WorkedRecently([mergeSessions, mergeArchived], realNow), "Codex weekly: far-future mtime is ignored");
+        File.SetLastWriteTimeUtc(mergeFileB, realNow.AddMinutes(1).AddSeconds(-20).UtcDateTime);
+        mergeMon.Update(realNow.AddMinutes(1));
+        mergeMon.Update(realNow.AddMinutes(2));
+        Check(CodexWeeklyMonitor.WorkedRecently([mergeSessions, mergeArchived], realNow.AddMinutes(1)) && mergeCalls == 3,
+            "Codex weekly: recently written jsonl triggers resumed poll and 55s active cadence");
+        var raceCalls = 0;
+        CodexWeeklyMonitor? raceMon = null;
+        raceMon = new CodexWeeklyMonitor([mergeSessions], null, _ =>
+        {
+            raceCalls++;
+            if (raceCalls == 1) raceMon!.SetApiEnabled(true);
+            return new UsageApiResult(25, "정상", ResetMs: resetSeconds * 1000);
+        });
+        raceMon.Update(realNow);
+        raceMon.Update(realNow.AddSeconds(1));
+        Check(raceCalls == 2, "Codex weekly: UI SetApiEnabled during in-flight AskApi is not overwritten by stale backoff");
+        var cliProbeRoot = Path.Combine(weeklyRoot, "codex-cli-probe");
+        var cliProfile = Path.Combine(cliProbeRoot, "home");
+        var cliLocalApp = Path.Combine(cliProbeRoot, "localapp");
+        var cliAppData = Path.Combine(cliProbeRoot, "appdata");
+        var cliPathDir = Path.Combine(cliProbeRoot, "pathbin");
+        Directory.CreateDirectory(Path.Combine(cliProfile, ".local", "bin"));
+        Directory.CreateDirectory(Path.Combine(cliLocalApp, "Programs", "Codex", "resources"));
+        Directory.CreateDirectory(Path.Combine(cliAppData, "npm"));
+        Directory.CreateDirectory(cliPathDir);
+        var pathCodex = Path.Combine(cliPathDir, "codex.bat");
+        var npmCodex = Path.Combine(cliAppData, "npm", "codex.cmd");
+        var progCodex = Path.Combine(cliLocalApp, "Programs", "Codex", "resources", "codex.exe");
+        var localCodex = Path.Combine(cliProfile, ".local", "bin", "codex.cmd");
+        Check(CodexUsageApi.FindCli(cliPathDir, cliProfile, cliLocalApp, cliAppData, includeRunning: false, includePackage: false) is null,
+            "Codex FindCli: returns null when no fallback exists");
+        File.WriteAllText(pathCodex, "");
+        Check(CodexUsageApi.FindCli(cliPathDir, cliProfile, cliLocalApp, cliAppData, includeRunning: false, includePackage: false) == pathCodex,
+            "Codex FindCli: finds codex.bat on PATH");
+        File.WriteAllText(npmCodex, "");
+        Check(CodexUsageApi.FindCli(cliPathDir, cliProfile, cliLocalApp, cliAppData, includeRunning: false, includePackage: false) == npmCodex,
+            "Codex FindCli: prefers AppData npm over PATH");
+        File.WriteAllText(progCodex, "");
+        Check(CodexUsageApi.FindCli(cliPathDir, cliProfile, cliLocalApp, cliAppData, includeRunning: false, includePackage: false) == progCodex,
+            "Codex FindCli: prefers LocalAppData Programs over npm");
+        File.WriteAllText(localCodex, "");
+        Check(CodexUsageApi.FindCli(cliPathDir, cliProfile, cliLocalApp, cliAppData, includeRunning: false, includePackage: false) == localCodex,
+            "Codex FindCli: prefers .local/bin over Programs");
         var idA = DeviceIdentity.FromMachineGuid("1d4e6a2c-0000-4000-8000-000000000001");
         Check(idA == DeviceIdentity.FromMachineGuid(" 1D4E6A2C-0000-4000-8000-000000000001 ")
             && idA != DeviceIdentity.FromMachineGuid("1d4e6a2c-0000-4000-8000-000000000002")
@@ -806,8 +900,131 @@ internal static class TurnChecks
                 "bug report: one zip with the logs and a summary, named by device ID, user folder hidden");
         }
         finally { DiagnosticLog.UseFolder(previousLogs); }
-        var stateTitles = CodexThreadTitles.Read(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"));
-        Check(stateTitles is { Count: > 0 }, "Codex state database titles read through Windows SQLite, read-only");
+        // Regression: 0ms empty abort preserves prior completed turn; damaged JSON preserves _appliedFast;
+        // ClaudeTurnReader handles system/local_command and ignores damaged lines after completed turns;
+        // CacheWatch.FolderName returns null for root/empty cwd so session ID prefix fallback applies.
+        var zeroAbort = new TurnStatisticsReader();
+        zeroAbort.ProcessLine(E("task_started", "done0"));
+        zeroAbort.ProcessLine(E("token_count", input: 1000, output: 200));
+        zeroAbort.ProcessLine(E("task_complete", "done0", ms: 10000));
+        zeroAbort.ProcessLine(E("task_started", "abort-0ms"));
+        zeroAbort.ProcessLine(E("turn_aborted", "abort-0ms", ms: 0));
+        Check(zeroAbort.Snapshot() is { TurnId: "done0", Problem: null, Total: 1200, TokensPerSecond: 20 }
+            && zeroAbort.Recent(5).Select(x => x.Turn.TurnId).SequenceEqual(["done0"]),
+            "0ms empty abort does not overwrite previous completed turn with 기록 불완전");
+
+        var fastSurvives = new TurnStatisticsReader();
+        fastSurvives.ProcessLine(Meta());
+        fastSurvives.ProcessLine(Settings("ultrafast"));
+        fastSurvives.ProcessLine(E("task_started", "u-ok"));
+        fastSurvives.ProcessLine(Context("u-ok"));
+        fastSurvives.ProcessLine(E("token_count", input: 100, output: 20));
+        fastSurvives.ProcessLine(E("task_complete", "u-ok", ms: 1000));
+        fastSurvives.ProcessLine(E("task_started", "u-bad"));
+        fastSurvives.ProcessLine("{ broken json");
+        fastSurvives.ProcessLine(E("token_count", input: 150, output: 30));
+        fastSurvives.ProcessLine(E("task_complete", "u-bad", ms: 1000));
+        fastSurvives.ProcessLine(E("task_started", "u-next"));
+        fastSurvives.ProcessLine(Context("u-next"));
+        fastSurvives.ProcessLine(E("token_count", input: 250, output: 60));
+        fastSurvives.ProcessLine(E("task_complete", "u-next", ms: 1000));
+        Check(fastSurvives.Snapshot() is { TurnId: "u-next", FastMode: "ultra", Problem: null },
+            "single damaged line does not wipe Fast/Ultrafast mode for subsequent turns");
+
+        var claudeReader = new ClaudeTurnReader();
+        claudeReader.ProcessLine(JsonSerializer.Serialize(new { type = "user", uuid = "u1", timestamp = "2026-12-05T00:00:00Z", message = new { role = "user", content = "hi" } }));
+        claudeReader.ProcessLine(JsonSerializer.Serialize(new
+        {
+            type = "assistant", uuid = "a1", timestamp = "2026-12-05T00:00:02Z",
+            message = new { id = "m1", role = "assistant", model = "claude-opus-5-5", stop_reason = "end_turn",
+                usage = new { input_tokens = 100, output_tokens = 50, cache_read_input_tokens = 0, cache_creation_input_tokens = 0 } }
+        }));
+        claudeReader.ProcessLine("{ damaged trailing line");
+        Check(claudeReader.Snapshot() is { Problem: null, Output: 50, State: "완료", Running: false },
+            "ClaudeTurnReader: damaged JSON after a completed turn does not invalidate its totals");
+        claudeReader.ProcessLine(JsonSerializer.Serialize(new { type = "user", uuid = "u2", timestamp = "2026-12-05T00:00:10Z", message = new { role = "user", content = "/compact" } }));
+        claudeReader.ProcessLine(JsonSerializer.Serialize(new { type = "system", uuid = "s2", subtype = "local_command", timestamp = "2026-12-05T00:00:11Z" }));
+        Check(claudeReader.Snapshot() is { Running: false, Output: 50, State: "완료" },
+            "ClaudeTurnReader: system/local_command closes an empty active turn so failed /compact never sticks running");
+
+        Check(CacheWatch.FolderName("/") is null && CacheWatch.FolderName("\\") is null
+            && CacheWatch.FolderName("") is null && CacheWatch.FolderName("   ") is null
+            && CacheWatch.FolderName("C:\\") is null && CacheWatch.FolderName(@"C:\work\proj\") == "proj",
+            "CacheWatch.FolderName returns null for root or blank cwd paths");
+        var cwTemp = Path.Combine(Path.GetTempPath(), "TokenOverlay-cw-folder-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var cwProj = Path.Combine(cwTemp, "projects", "p1");
+            var cwBridge = Path.Combine(cwTemp, "bridge");
+            Directory.CreateDirectory(cwProj);
+            Directory.CreateDirectory(cwBridge);
+            var cwNow = DateTimeOffset.UtcNow;
+            var cwId = Guid.NewGuid().ToString();
+            File.WriteAllLines(Path.Combine(cwProj, cwId + ".jsonl"), [
+                JsonSerializer.Serialize(new { type = "user", uuid = "u1", cwd = "/", timestamp = cwNow.AddMinutes(-20).ToString("O"), message = new { role = "user", content = "hi" } }),
+                JsonSerializer.Serialize(new
+                {
+                    type = "assistant", uuid = "a1", cwd = "/", timestamp = cwNow.AddMinutes(-19).ToString("O"),
+                    message = new
+                    {
+                        id = "m1", role = "assistant", model = "claude-opus-5-5", stop_reason = "end_turn",
+                        usage = new { input_tokens = 1000, output_tokens = 50, cache_read_input_tokens = 0, cache_creation_input_tokens = 200_000,
+                            cache_creation = new { ephemeral_1h_input_tokens = 200_000 } }
+                    }
+                })
+            ]);
+            using var cw = new CacheWatch(start: false);
+            cw.Check(cwNow, Path.Combine(cwTemp, "projects"), _ => null, cwBridge);
+            Check(cw.Sessions.Count == 1 && cw.Sessions[0].Name == cwId[..8],
+                "CacheWatch.Check falls back to session ID prefix when cwd is root slash");
+        }
+        finally
+        {
+            try { if (Directory.Exists(cwTemp)) Directory.Delete(cwTemp, true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+
+        var stateDir = Path.Combine(scratch, "codex-state-check");
+        try
+        {
+            if (Directory.Exists(stateDir)) Directory.Delete(stateDir, true);
+            Directory.CreateDirectory(stateDir);
+            var dbPath = Path.Combine(stateDir, "state_1.sqlite");
+            IntPtr db = IntPtr.Zero, err = IntPtr.Zero;
+            try
+            {
+                var openRc = sqlite3_open_v2(Encoding.UTF8.GetBytes(dbPath + "\0"), out db, 0x2 | 0x4, IntPtr.Zero);
+                var sql = "create table threads(id text, name text, title text, archived integer);"
+                    + "insert into threads values ('t1','직접 이름','원래 제목',0),('t2','','제목만',0),('t3','보관됨','무시',1);\0";
+                var execRc = openRc == 0 ? sqlite3_exec(db, Encoding.UTF8.GetBytes(sql), IntPtr.Zero, IntPtr.Zero, out err) : openRc;
+                if (err != IntPtr.Zero) sqlite3_free(err);
+                Check(openRc == 0 && execRc == 0, "synthetic Codex state database created via Windows SQLite");
+            }
+            finally
+            {
+                if (db != IntPtr.Zero) sqlite3_close_v2(db);
+            }
+            var syntheticTitles = CodexThreadTitles.Read(stateDir);
+            Check(syntheticTitles is { Count: 2 } && syntheticTitles.GetValueOrDefault("t1") == "직접 이름"
+                && syntheticTitles.GetValueOrDefault("t2") == "제목만",
+                "Codex state database titles read through Windows SQLite, read-only");
+        }
+        finally
+        {
+            try { if (Directory.Exists(stateDir)) Directory.Delete(stateDir, true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        var liveCodex = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+        if (Directory.Exists(liveCodex) && Directory.EnumerateFiles(liveCodex, "state_*.sqlite").Any())
+        {
+            var stateTitles = CodexThreadTitles.Read(liveCodex);
+            Check(stateTitles is { Count: > 0 }, "live Codex state database titles read through Windows SQLite, read-only");
+        }
         return new { Passed = results.Count, Checks = results };
     }
+
+    [DllImport("winsqlite3.dll")] private static extern int sqlite3_open_v2(byte[] filename, out IntPtr db, int flags, IntPtr vfs);
+    [DllImport("winsqlite3.dll")] private static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr callback, IntPtr arg, out IntPtr errmsg);
+    [DllImport("winsqlite3.dll")] private static extern void sqlite3_free(IntPtr ptr);
+    [DllImport("winsqlite3.dll")] private static extern int sqlite3_close_v2(IntPtr db);
 }
