@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
+
 namespace TokenOverlay;
 
 // Antigravity: reading its steps' protobuf metadata, a conversation's turns counted like the other capsules', the

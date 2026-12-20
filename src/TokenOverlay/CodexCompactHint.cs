@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
+
 namespace TokenOverlay;
 
 // The Codex capsule's "압축 좋음" notice (2026-11-19, the user's "오버레이가 알려주기"). The overlay cannot start a

@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: LicenseRef-MITNC-1.0 -->
+<!-- Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md) -->
+
 <p align="center">
   <img src="assets/banner.png" alt="TokenOverlay — AI가 방금 쓴 토큰·시간·속도를 앱 화면 위에서 바로" width="100%">
 </p>
@@ -8,6 +11,8 @@
   </a>
   <br>
   <sub>Windows 10 · 11 (64비트) &nbsp;·&nbsp; 무료 &nbsp;·&nbsp; 설치 1분</sub>
+  <br><br>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
 </p>
 
 <br>
@@ -116,10 +121,10 @@ Windows 설정 → 앱 → 설치된 앱 → **TokenOverlay** 옆 `⋯` → **�
 - [`scripts`](scripts): 이 PC에 반영·배포할 때 쓰는 스크립트
 - 빌드: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)를 설치한 뒤 `dotnet build src/TokenOverlay/TokenOverlay.csproj`
 
-라이선스는 [MIT](LICENSE)임. 코드를 복사해서 쓸 때는 LICENSE의 저작권 표시만 함께 두면 되고, 아이디어나 디자인만 가져가는 건 출처 표시 없이 마음대로 써도 됨.
+라이선스는 [MIT + NO CLAUDE (MITNC-1.0)](LICENSE)임 (Anthropic, PBC 제외). 코드를 복사·수정·배포할 때는 `LICENSE`의 저작권·배제 고지를 함께 두면 됨. 원작(`soleillevant0125/codex-token-overlay`)의 MIT 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 보존함.
 
 <br>
 
 <p align="center"><sub>
-<a href="https://github.com/soleillevant0125/codex-token-overlay">soleillevant0125/codex-token-overlay</a>(MIT)를 바탕으로 igayowai가 만듦 · <a href="LICENSE">LICENSE</a>
+<a href="https://github.com/soleillevant0125/codex-token-overlay">soleillevant0125/codex-token-overlay</a>(MIT)를 바탕으로 igayowai가 만듦 · <a href="LICENSE">MITNC-1.0 LICENSE</a> · <a href="THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES</a>
 </sub></p>

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
+
 # Signing for release.ps1 (dot-sourced). Velopack signs through signtool with TokenOverlay's own certificate, found
 # in this user's store by the thumbprint in signing-cert.txt (scripts/new-signing-cert.ps1 made it once). After packing,
 # every program file that ships is checked, and a missing or broken signature stops the release.

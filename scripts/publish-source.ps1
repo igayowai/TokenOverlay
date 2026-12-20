@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
+
 # Puts the committed source (src/ and scripts/) into the public repository igayowai/TokenOverlay, next to its README
 # and releases, as one commit under the GitHub noreply address. The public repository has no history of its own
 # development: each run adds one commit with the tree as it is at this repository's HEAD. Uncommitted changes and

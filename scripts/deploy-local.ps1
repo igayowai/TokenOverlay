@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
+
 # Tries a build on this PC before it is released: replaces the installed overlay's files with a fresh build,
 # keeping the collected model-request times (the running overlay is asked to exit normally and saves them).
 #   pwsh scripts/deploy-local.ps1 [-BackupName before-x.zip]

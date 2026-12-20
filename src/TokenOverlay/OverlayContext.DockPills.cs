@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
+
 namespace TokenOverlay;
 
 // The limit pills over the PowerToys dock (DockPills.cs): refreshed from the overlay's own weekly readers and, on a worker,
