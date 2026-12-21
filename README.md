@@ -7,10 +7,14 @@
 
 <p align="center">
   <a href="https://github.com/igayowai/TokenOverlay/releases/latest/download/TokenOverlay-win-Setup.exe">
-    <img src="assets/download-button.svg" alt="다운로드 (Windows용 설치 파일)" width="380">
+    <img src="assets/download-button.svg" alt="다운로드 (Windows용 설치 파일)" width="320">
+  </a>
+  &nbsp;&nbsp;
+  <a href="https://github.com/igayowai/TokenOverlay/releases/latest/download/TokenOverlay-mac-arm64.dmg">
+    <img src="assets/download-button-mac.svg" alt="다운로드 (macOS용 설치 파일)" width="320">
   </a>
   <br>
-  <sub>Windows 10 · 11 (64비트) &nbsp;·&nbsp; 무료 &nbsp;·&nbsp; 설치 1분</sub>
+  <sub>Windows 10 · 11 (64비트) &nbsp;·&nbsp; macOS 14+ (Apple Silicon) &nbsp;·&nbsp; 무료 &nbsp;·&nbsp; 설치 1분</sub>
   <br><br>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
 </p>
@@ -35,16 +39,22 @@
 
 ## 설치
 
-1. 위의 **초록 다운로드 버튼**을 누름
+### Windows
+1. 위의 **Windows 다운로드 버튼**을 누름
 2. 받은 `TokenOverlay-win-Setup.exe`를 실행함
 3. 끝. 아래 앱 중 하나를 켜면 창 위에 캡슐이 붙음
 
-Codex · Claude · Antigravity · OpenCode · DeepSeek Harness · Paseo 데스크톱 앱 위에 뜸. 모두 턴마다 속도·모델 이름·컨텍스트까지 채워짐. 캡슐 자리는 메뉴의 **배치** 에서 앱마다 따로 고름.
+### macOS (Apple Silicon, macOS 14+)
+1. 위의 **macOS 다운로드 버튼**을 누름
+2. 받은 `TokenOverlay-mac-arm64.dmg`를 열어 `TokenOverlay.app`을 `Applications` 폴더로 드래그함
+3. 처음 실행 시 **시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용**에서 `TokenOverlay`를 허용함(창 제목·활성 세션 감지용)
+
+Codex · Claude · Antigravity · OpenCode · DeepSeek Harness · Paseo 데스크톱 앱 위에 뜸. 모두 턴마다 속도·모델 이름·컨텍스트·추론 레벨까지 채워짐. 캡슐 자리는 메뉴의 **배치** 에서 앱마다 따로 고름.
 
 > [!TIP]
 > **실행할 때 경고가 뜨면?** 개인이 만든 프로그램이라 처음 한 번 뜨는 정상 경고임.
-> - 파란 창 **"Windows의 PC 보호"** → **추가 정보** 글자 누르기 → **실행**
-> - 브라우저가 파일을 막으면 → 다운로드 목록에서 **⋯ → 유지**(Edge) 또는 **계속**(Chrome)
+> - **Windows**: 파란 창 **"Windows의 PC 보호"** → **추가 정보** → **실행** / 브라우저가 막으면 **⋯ → 유지**(Edge) 또는 **계속**(Chrome)
+> - **macOS**: "확인되지 않은 개발자" 또는 "손상되어 열 수 없음" 경고가 뜨면 터미널에서 `xattr -cr /Applications/TokenOverlay.app` 실행 후 다시 열거나, **시스템 설정 → 개인정보 보호 및 보안** 하단의 **확인 없이 열기**를 누름
 
 ## 쓰는 법
 
@@ -116,10 +126,11 @@ Windows 설정 → 앱 → 설치된 앱 → **TokenOverlay** 옆 `⋯` → **�
 
 전체 소스가 이 저장소에 있음. 누구나 보고, 고치고, 가져다 써도 됨.
 
-- [`src/TokenOverlay`](src/TokenOverlay): 오버레이 본체 (C#, .NET 10, WinForms)
+- [`src/TokenOverlay`](src/TokenOverlay): Windows 오버레이 본체 (C#, .NET 10, WinForms)
+- [`macos`](macos): macOS 오버레이 본체 (Swift, AppKit · `macos/script/test.sh`, `macos/script/install.sh`)
 - [`src/claude-mod`](src/claude-mod): Claude Code 확장 (핑·자동 압축)
-- [`scripts`](scripts): 이 PC에 반영·배포할 때 쓰는 스크립트
-- 빌드: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)를 설치한 뒤 `dotnet build src/TokenOverlay/TokenOverlay.csproj`
+- [`scripts`](scripts): Windows 반영·배포 스크립트
+- 빌드: Windows는 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 설치 후 `dotnet build src/TokenOverlay/TokenOverlay.csproj`, macOS는 Apple Command Line Tools 설치 후 `macos/script/install.sh`
 
 라이선스는 [MIT + NO CLAUDE (MITNC-1.0)](LICENSE)임 (Anthropic, PBC 제외). 코드를 복사·수정·배포할 때는 `LICENSE`의 저작권·배제 고지를 함께 두면 됨. 원작(`soleillevant0125/codex-token-overlay`)의 MIT 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 보존함.
 

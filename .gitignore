@@ -4,3 +4,5 @@ publish/
 releases/
 *.user
 .vs/
+
+.build/
