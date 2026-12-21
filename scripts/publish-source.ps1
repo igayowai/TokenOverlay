@@ -1,6 +1,3 @@
-# SPDX-License-Identifier: LicenseRef-MITNC-1.0
-# Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
-
 # Puts the committed source (src/ and scripts/) into the public repository igayowai/TokenOverlay, next to its README
 # and releases, as one commit under the GitHub noreply address. The public repository has no history of its own
 # development: each run adds one commit with the tree as it is at this repository's HEAD. Uncommitted changes and
@@ -44,7 +41,7 @@ if (-not (Test-Path -LiteralPath $ignore)) {
 
 git -C $clone add -A -- src scripts .gitignore
 if (-not (git -C $clone status --porcelain -- src scripts .gitignore)) { "public source already at $Version"; return }
-$message = "Source of TokenOverlay $Version`n`nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+$message = "Source of TokenOverlay $Version"
 git -C $clone -c "user.name=$name" -c "user.email=$mail" commit -q -m $message
 if ($LASTEXITCODE) { throw 'commit failed' }
 git -C $clone push -q origin main
