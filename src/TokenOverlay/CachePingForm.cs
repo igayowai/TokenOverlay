@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: LicenseRef-MITNC-1.0
-// Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
-
 namespace TokenOverlay;
 
 // "Claude 캐시 세션": the large uncompacted Claude sessions whose cache is still alive, soonest lapse first, each with

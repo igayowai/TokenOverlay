@@ -1,6 +1,3 @@
-# SPDX-License-Identifier: LicenseRef-MITNC-1.0
-# Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
-
 # Builds a version, packs it with Velopack and publishes it as a release of the public repository,
 # from which every installed overlay updates itself. GitHub sign-in is the GitHub CLI's own (gh auth login).
 #   pwsh scripts/release.ps1 -Version 0.4.1 -Notes "무엇이 바뀌었는지"

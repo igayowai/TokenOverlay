@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: LicenseRef-MITNC-1.0
-// Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
-
 namespace TokenOverlay;
 
 // DeepSeek rows: reading DSH's multi-frame session files, a task's rates counted like a Claude turn, and the capsule's

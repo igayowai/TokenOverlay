@@ -1,6 +1,3 @@
-# SPDX-License-Identifier: LicenseRef-MITNC-1.0
-# Copyright (c) 2026 igayowai — MIT + NO CLAUDE License (see LICENSE; upstream MIT notice in THIRD_PARTY_NOTICES.md)
-
 # Makes TokenOverlay's own code-signing certificate, once. Its private key stays in this Windows user's certificate
 # store (Cert:\CurrentUser\My); only the thumbprint (scripts/signing-cert.txt) and the public certificate
 # (publish/signing/TokenOverlay-signing.cer, for the laptop's App Control policy) are written out. The certificate is
